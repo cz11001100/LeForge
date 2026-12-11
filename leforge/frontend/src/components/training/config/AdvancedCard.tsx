@@ -418,6 +418,89 @@ const AdvancedCard: React.FC<ConfigComponentProps> = ({ config, updateConfig }) 
 
           <Separator className="bg-sky-200" />
 
+          {/* LoRA / PEFT */}
+          <section className="space-y-4">
+            <SectionHeading>LoRA 低秩微调（PEFT）</SectionHeading>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label htmlFor="peft_enable" className="text-slate-700">
+                  启用 LoRA 适配器
+                </Label>
+                {config.resume && (
+                  <p className="mt-1 text-xs text-slate-600">
+                    续训会沿用 checkpoint 里保存的适配器配置，此处开关已停用。
+                  </p>
+                )}
+              </div>
+              <Switch
+                id="peft_enable"
+                checked={!!config.peft_enable && !config.resume}
+                disabled={config.resume}
+                onCheckedChange={(v) => {
+                  updateConfig('peft_enable', v);
+                  if (!v) {
+                    updateConfig('peft_r', undefined);
+                    updateConfig('peft_lora_alpha', undefined);
+                    updateConfig('peft_target_modules', undefined);
+                    updateConfig('peft_full_training_modules', undefined);
+                  }
+                }}
+              />
+            </div>
+            {config.peft_enable && !config.resume && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <Label htmlFor="peft_r" className="text-slate-700">
+                    Rank（r）
+                  </Label>
+                  <NumberInput
+                    id="peft_r"
+                    integer
+                    value={config.peft_r ?? 16}
+                    onChange={(v) => updateConfig('peft_r', v)}
+                    className="bg-sky-100 border-sky-300 text-slate-900 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="peft_lora_alpha" className="text-slate-700">
+                    Alpha（留空 = r）
+                  </Label>
+                  <NumberInput
+                    id="peft_lora_alpha"
+                    integer
+                    value={config.peft_lora_alpha}
+                    onChange={(v) => updateConfig('peft_lora_alpha', v)}
+                    placeholder="16"
+                    className="bg-sky-100 border-sky-300 text-slate-900 rounded-lg"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <Label htmlFor="peft_target_modules" className="text-slate-700">
+                    目标模块（逗号分隔，留空 = 策略默认）
+                  </Label>
+                  <Input
+                    id="peft_target_modules"
+                    value={(config.peft_target_modules ?? []).join(', ')}
+                    onChange={(e) => {
+                      const raw = e.target.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      updateConfig('peft_target_modules', raw.length ? raw : undefined);
+                    }}
+                    placeholder="q_proj, v_proj"
+                    className="bg-sky-100 border-sky-300 text-slate-900 rounded-lg"
+                  />
+                </div>
+                <p className="text-xs text-slate-600 md:col-span-2">
+                  必须先选择预训练 checkpoint（LoRA 不能从零训练）。适配器会保存进 checkpoint 并在推理时自动加载。云端训练需安装含 peft 的 lerobot 环境。
+                </p>
+              </div>
+            )}
+          </section>
+
+          <Separator className="bg-sky-200" />
+
           {/* Logging & Checkpointing */}
           <section className="space-y-4">
             <SectionHeading>Logging & Checkpointing</SectionHeading>
@@ -466,7 +549,18 @@ const AdvancedCard: React.FC<ConfigComponentProps> = ({ config, updateConfig }) 
                 onCheckedChange={(checked) => {
                   updateConfig('resume', checked);
                   if (!checked) updateConfig('resume_from_job_id', undefined);
-                  if (checked) updateConfig('policy_pretrained_path', undefined);
+                  if (checked) {
+                    updateConfig('policy_pretrained_path', undefined);
+                    // A resumed run restores the checkpoint's own weights and
+                    // adapter config; leaving LoRA on would submit a
+                    // contradictory config with an empty pretrained path.
+                    updateConfig('peft_enable', false);
+                    updateConfig('peft_r', undefined);
+                    updateConfig('peft_lora_alpha', undefined);
+                    updateConfig('peft_target_modules', undefined);
+                    updateConfig('peft_full_training_modules', undefined);
+                    updateConfig('peft_init_type', undefined);
+                  }
                 }}
               />
               <Label htmlFor="resume" className="text-slate-700">

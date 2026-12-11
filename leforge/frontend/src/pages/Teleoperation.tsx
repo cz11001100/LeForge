@@ -76,12 +76,20 @@ const TeleoperationPage = () => {
 
   // The mode is global: persist it, then let the backend restart the running
   // session so teleoperation and recording stay on the same input device.
+  // The UI is optimistic, so every failure path has to put the old mode back —
+  // otherwise the page shows one input device while the backend keeps driving
+  // the other one, and keyboard control silently stops working.
   const handleModeChange = useCallback(
     async (next: TeleopMode) => {
       if (next === mode || switching) return;
+      const previous = mode;
       setTeleopMode(next);
       setMode(next);
       setSwitching(true);
+      const rollback = () => {
+        setTeleopMode(previous);
+        setMode(previous);
+      };
       try {
         const res = await fetchWithHeaders(`${baseUrl}/set-teleop-mode`, {
           method: "POST",
@@ -97,6 +105,7 @@ const TeleoperationPage = () => {
               : data.message,
           });
         } else {
+          rollback();
           toast({
             title: "Could not switch teleop mode",
             description: data?.message || "Failed to restart teleoperation.",
@@ -104,6 +113,7 @@ const TeleoperationPage = () => {
           });
         }
       } catch {
+        rollback();
         toast({
           title: "Connection error",
           description: "Could not reach the backend to switch modes.",

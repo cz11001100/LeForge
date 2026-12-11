@@ -4,7 +4,7 @@
 Run with the LeForge Python environment (it has torch/lerobot):
 
     cd <仓库根>/sim
-    MUJOCO_GL=egl <仓库根>/lerobot-env/bin/python \
+    MUJOCO_GL=egl <仓库根>/leforge-env/bin/python \
         eval_policy.py --checkpoint <.../pretrained_model> --task "grasp the red ball" --episodes 5
 
 Each episode resets the scene with a different seed (seed + episode index), so

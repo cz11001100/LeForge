@@ -16,6 +16,40 @@
 
 ---
 
+## [2026-12-11]
+
+### 变更
+
+- **PEFT 训练预检**：新增 `preflight_peft`，提交前校验 LoRA 必须选预训练 checkpoint（lerobot 不允许从零训 adapter）、rank ≥ 1；`jobs.JobRegistry` 对远端任务同样预检，避免起了 pod 才在配置校验阶段失败。`resume` 场景放行（可从已有 adapter checkpoint 续训）
+- **部署路径按实际安装位置解析**：`server.py` 的 `LEROBOT_PATH` 不再按相对层级硬编码，改用 `importlib.util.find_spec("lerobot")` 解析（editable 安装取仓库根，普通安装取包目录），仓库放在任意路径都能对上
+- **新增回归测试**：`test_dataset_io_jobs.py`、`test_dataset_merge.py`、`test_model_push.py`，并扩充 `test_jobs.py` / `test_rollout.py` / `test_server.py` / `test_train.py`（覆盖远程推理参数、启动取消、PEFT 预检、并发占位等）
+- **文档**：新增 `leforge/UPGRADE_0.7_CHECKLIST.md`（0.7 升级与双环境对照清单）；`TROUBLESHOOTING.md` 同步 `leforge-env` 新名与旧环境清理方式
+- **开发环境统一**：本地只保留运行时环境 `leforge-env`，移除开发用的 `leforge/.venv`；需要跑测试时 `cd leforge && uv sync --frozen` 重建，或把 pytest 装进 `leforge-env`
+
+### 修复
+
+- **远程推理启动过程中点「停止」无效**：slot 已被占用、Popen 尚未返回时，stop 看到进程句柄为空直接返回 409，启动线程随后照旧拉起一个无法停止的子进程。现新增启动取消标志，stop 置位后启动线程在 Popen 前中止；状态接口暴露 `starting`，此时停止返回 202
+- **推理自动重启冷启动期间停止被忽略**：停止请求同样取消待执行的重启
+- **停止录制失败仍被标记完成**：只有 stop 真正被接受才把任务置为 done，否则标记 failed 并带出原因，避免残留的「运行中」任务被误标为已完成
+- **SSH 远端安装 LeForge 的流中断后任务永久卡在运行中**：新增 `_stream_install_events` 统一收尾，客户端断开（`GeneratorExit`）、异常、未正常结束三条路径都把任务落到终态，不再阻塞同一目标后续安装（409）
+- **数据集导入 / 导出、数据集合并可被双击并发**：原先「检查是否占用」与「置占用」是两个临界区，两次点击都能通过检查，两个 worker 竞争同一目标目录。现改为同一把锁内原子占位（`_claim`），失败路径用 `_abort` 释放，参数非法时先校验再占位，直接返回 400
+- **SSH 远端评测命令拼接未做转义**：`job_id` / `dataset_repo_id` 校验字符白名单（`user/dataset` 形式），插入命令串的自由文本改用 `shlex.quote`，PID 强制转 int，避免经由仓储名或 checkpoint 路径注入额外命令
+
+## [2026-11-28]
+
+### 变更
+
+- **虚拟环境改名 `lerobot-env` → `leforge-env`**：全仓库脚本/文档/启动器同步更新（`install.sh`、`install.ps1`、`upgrade.ps1` 间接、`leforge-run.sh/ps1`、`install-ssh-env.sh`、`TROUBLESHOOTING.md`、`sim/eval_policy.py`）。上游 `lerobot/` 里的 `lerobot-env-server`（env server 名）与 CHANGELOG 历史条目保持不变。已复制旧环境到新名并做了 Scripts 路径的等长字节替换，CLI entry points 验证可用；旧目录暂留作备份，确认无误后可手动删除。
+
+### 新增
+
+- **Zenoh 远程推理（LeRobot 0.7 `--inference.type=remote`）**：推理弹窗新增「远程推理」面板（端点 / deployment / semantics / 模式 / Zenoh 配置路径），与 RTC / chunk 平滑 / BoN 互斥；`rollout.py` 新增 remote 分支，省略本地 `--policy.*` 参数并透传 Zenoh 参数；云端需起 `lerobot-policy-server`，配置模板见 `leforge/configs/remote_server.yaml.example`
+- **LoRA 训练开关（PEFT）**：训练高级配置新增 LoRA 面板（开关 / rank / alpha / 目标模块），透传给 0.7 原生 `--peft.*`；关闭时全参微调路径完全不变。适配器随 checkpoint 保存（`adapter_model.safetensors`），推理时自动加载，无需手动 merge；PEFT 必须从预训练 checkpoint 开始，提交前会校验
+
+### 变更
+
+- **lerobot 依赖 0.6 → 0.7**：`uv.lock` 重新解析并锁定 fork 的 0.7.0（含 `remote` / `peft` extra），torch 对齐 2.7.1；`install.sh` / `install.ps1` 安装 extra 增加 `remote,peft`，自检新增 lerobot 版本 ≥0.7、Zenoh、PEFT 三项；`pyproject.toml` 加 `tool.uv.environments` 限制 lock 平台，规避非目标平台的 torchcodec 版本冲突
+
 ## [2026-11-21]
 
 ### 新增

@@ -39,6 +39,15 @@ export interface TrainingConfig {
   // exclusive with resume.
   policy_pretrained_path?: string;
 
+  // LoRA / PEFT: needs a pretrained checkpoint; off by default.
+  peft_enable?: boolean;
+  peft_method_type?: string;
+  peft_r?: number;
+  peft_lora_alpha?: number;
+  peft_target_modules?: string[];
+  peft_full_training_modules?: string[];
+  peft_init_type?: string;
+
   // Optimizer parameters
   optimizer_type?: string;
   optimizer_lr?: number;

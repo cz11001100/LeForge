@@ -84,8 +84,9 @@ def _update(**kwargs: Any) -> None:
         _progress.update(kwargs)
 
 
-def _begin(kind: str, phase: str) -> None:
-    _update(
+def _begin_locked(kind: str, phase: str) -> None:
+    """Reset the progress record. The caller must hold ``_progress_lock``."""
+    _progress.update(
         active=True,
         kind=kind,
         phase=phase,
@@ -100,6 +101,20 @@ def _begin(kind: str, phase: str) -> None:
     )
 
 
+def _claim(kind: str, phase: str) -> None:
+    """Reserve the single background slot atomically.
+
+    Checking ``active`` and calling ``_begin`` used to be two separate critical
+    sections, so a double click could have both requests observe ``active=False``
+    and start two workers that then raced on the same target directory. The
+    check and the claim now happen under one lock.
+    """
+    with _progress_lock:
+        if _progress.get("active"):
+            raise RuntimeError("已有转换/导出任务正在进行，请等待它结束")
+        _begin_locked(kind, phase)
+
+
 def _finish(result: dict[str, Any]) -> None:
     _update(active=False, completed=True, percent=100, phase="完成", result=jsonable(result))
 
@@ -109,17 +124,14 @@ def _fail(message: str) -> None:
 
 
 def start_import(request: ImportRequest) -> dict[str, Any]:
-    with _progress_lock:
-        if _progress.get("active"):
-            raise RuntimeError("已有转换/导出任务正在进行，请等待它结束")
-    # Validate before spawning the worker so bad requests fail synchronously
-    # (HTTP 400 / clear UI error) instead of surfacing later via SSE.
+    # Validate before claiming the slot so bad requests fail synchronously
+    # (HTTP 400 / clear UI error) without leaving the progress record active.
     _check_direction(request.preset, "import")
     source = Path(request.source_path).expanduser()
     if not source.exists():
         raise ValueError(f"源路径不存在：{source}")
     safe_repo_id(request.target_repo_id)
-    _begin("import", "检查源数据…")
+    _claim("import", "检查源数据…")
 
     def run() -> None:
         try:
@@ -135,16 +147,13 @@ def start_import(request: ImportRequest) -> dict[str, Any]:
 
 
 def start_export(request: ExportRequest) -> dict[str, Any]:
-    with _progress_lock:
-        if _progress.get("active"):
-            raise RuntimeError("已有转换/导出任务正在进行，请等待它结束")
     # Same idea as start_import: fail fast on an unknown preset or a missing
     # local dataset instead of reporting it asynchronously.
     _check_direction(request.preset, "export")
     probe_root = dataset_dir(request.repo_id)
     if not (probe_root / "meta" / "info.json").is_file():
         raise ValueError(f"本地没有数据集 {request.repo_id}（{probe_root / 'meta' / 'info.json'} 不存在）")
-    _begin("export", "读取数据集…")
+    _claim("export", "读取数据集…")
 
     def run() -> None:
         try:

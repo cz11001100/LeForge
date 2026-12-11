@@ -15,6 +15,7 @@ interface ConfigurationTabProps extends ConfigComponentProps {
   hardwareLoading: boolean;
   sshConfigs: SSHConfig[];
   sshConfigsLoading: boolean;
+  onSSHConfigsChanged: () => void | Promise<void>;
 }
 
 const ConfigurationTab: React.FC<ConfigurationTabProps> = ({
@@ -27,6 +28,7 @@ const ConfigurationTab: React.FC<ConfigurationTabProps> = ({
   hardwareLoading,
   sshConfigs,
   sshConfigsLoading,
+  onSSHConfigsChanged,
 }) => {
   return (
     <div className="mx-auto max-w-[1360px] space-y-6">
@@ -39,6 +41,7 @@ const ConfigurationTab: React.FC<ConfigurationTabProps> = ({
           loading={hardwareLoading}
           sshConfigs={sshConfigs}
           sshConfigsLoading={sshConfigsLoading}
+          onSSHConfigsChanged={onSSHConfigsChanged}
         />
         <div className="space-y-6">
           <EssentialsCard

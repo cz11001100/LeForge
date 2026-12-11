@@ -354,6 +354,10 @@ export interface RolloutRemoteStatus {
   episodes_total?: number;
   percent?: number;
   eta_s?: number | null;
+  /** Wall-clock seconds since the pod-side scorer started. Optional: the
+   * remote status payload does not always include it, and the bar falls back
+   * to "no elapsed" rather than a wrong number. */
+  elapsed_s?: number | null;
   pulled?: { success: boolean; message: string; hub_file?: string };
   alignment?: RolloutAlignment;
 }

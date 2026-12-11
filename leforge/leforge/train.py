@@ -166,6 +166,20 @@ class TrainingRequest(BaseModel):
     policy_push_to_hub: bool = False
     policy_repo_id: str | None = None
 
+    # LoRA / PEFT fine-tuning (lerobot 0.7 native `--peft.*`). Off by default:
+    # the full-finetune path is byte-for-byte unchanged when peft_enable=False.
+    # lerobot requires a pretrained checkpoint for PEFT (it refuses to train an
+    # adapter from scratch), so peft_enable implies policy_pretrained_path.
+    # Adapters are saved into the checkpoint dir as `adapter_model.safetensors`
+    # and auto-loaded on the next run / inference — no manual merge needed.
+    peft_enable: bool = False
+    peft_method_type: str = "LORA"
+    peft_r: int = 16
+    peft_lora_alpha: int | None = None
+    peft_target_modules: list[str] | None = None
+    peft_full_training_modules: list[str] | None = None
+    peft_init_type: str | None = None
+
     # GR00T-specific policy options (only emitted when policy_type == "groot";
     # these flags don't exist on other policy configs, so draccus would reject
     # them). All optional — unset fields fall back to the groot config defaults.
@@ -216,6 +230,27 @@ class TrainingRequest(BaseModel):
     # Advanced
     use_policy_training_preset: bool = True
     config_path: str | None = None
+
+
+def preflight_peft(config: "TrainingRequest") -> str | None:
+    """Reject PEFT runs that lerobot will refuse at startup.
+
+    lerobot 0.7's TrainPipelineConfig.validate() raises when `--peft.*` is set
+    without a pretrained checkpoint (PEFT cannot initialize an adapter on a
+    from-scratch policy). Catching it here gives the user an actionable message
+    before a job is submitted. Returns None when OK.
+    """
+    if not config.peft_enable:
+        return None
+    if config.resume:
+        # Resume from a job can restore an adapter checkpoint; lerobot's guard
+        # exempts resume, so let it through.
+        return None
+    if not (config.policy_pretrained_path or "").strip():
+        return "LoRA/PEFT 训练需要选择预训练 checkpoint（不能从零开始训 adapter）"
+    if config.peft_r < 1:
+        return f"LoRA rank 必须为正数，当前是 {config.peft_r}"
+    return None
 
 
 def preflight_rabc(config: "TrainingRequest") -> str | None:
@@ -409,6 +444,30 @@ def build_training_command(
             cmd.extend(["--policy.push_to_hub", "true" if request.policy_push_to_hub else "false"])
             if request.policy_push_to_hub and request.policy_repo_id:
                 cmd.extend(["--policy.repo_id", request.policy_repo_id])
+
+    # LoRA / PEFT. lerobot 0.7 owns the whole adapter lifecycle: `--peft.*`
+    # builds a PeftConfig, wraps the policy in `wrap_with_peft`, writes
+    # `adapter_model.safetensors` into the checkpoint, and reloads it on the
+    # next run when `policy.path` points at an adapter checkpoint. We only
+    # forward the fields; there is no merge step (loading is automatic).
+    # `--peft.*` is a top-level config section, so it is safe alongside the
+    # `--policy.path`-only form used by checkpoint fine-tuning above.
+    if request.peft_enable:
+        cmd.extend(["--peft.method_type", request.peft_method_type])
+        cmd.extend(["--peft.r", str(request.peft_r)])
+        if request.peft_lora_alpha is not None:
+            cmd.extend(["--peft.lora_alpha", str(request.peft_lora_alpha)])
+        if request.peft_target_modules:
+            # draccus parses list values from a single JSON token.
+            cmd.extend(["--peft.target_modules", json.dumps(request.peft_target_modules)])
+        if request.peft_full_training_modules is not None:
+            # An explicit [] is meaningful: "fine-tune no extra modules beyond
+            # the adapter" (the default would add newly-created heads).
+            cmd.extend(
+                ["--peft.full_training_modules", json.dumps(request.peft_full_training_modules)]
+            )
+        if request.peft_init_type:
+            cmd.extend(["--peft.init_type", request.peft_init_type])
 
     # Mixed precision is an accelerator setting, independent of --policy.*, and
     # is still required when fine-tuning from a checkpoint (uses_checkpoint

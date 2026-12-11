@@ -20,7 +20,10 @@ export const useDatasets = () => {
         cache.set(baseUrl, d);
         setDatasets(d);
       })
-      .catch(() => setDatasets([]))
+      // A failed refresh is not an empty dataset list. Keep what is already
+      // rendered (and cached) so a transient backend error doesn't look like
+      // the data disappeared.
+      .catch(() => {})
       .finally(() => setLoading(false));
   }, [baseUrl, fetchWithHeaders]);
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useToast } from "@/hooks/use-toast";
 import { useApi } from "@/contexts/ApiContext";
@@ -103,6 +103,11 @@ function jobToStatus(job: JobRecord | null, isStarting: boolean): TrainingStatus
   };
 }
 
+// lerobot only accepts per-sample loss weights on these policies. Keeping this
+// in sync with the hint in AdvancedCard prevents a job from being submitted
+// only to fail minutes later in the training log.
+const RABC_SUPPORTED_POLICIES = new Set(["smolvla", "pi0", "pi05"]);
+
 function configToRequest(c: TrainingConfig): TrainingRequest {
   // The backend's TrainingRequest has more optional fields; the form covers
   // the user-meaningful subset.
@@ -137,6 +142,15 @@ function configToRequest(c: TrainingConfig): TrainingRequest {
     scheduler_decay_steps: c.scheduler_decay_steps,
     scheduler_decay_lr: c.scheduler_decay_lr,
     use_policy_training_preset: c.use_policy_training_preset,
+    // LoRA / PEFT (lerobot 0.7 native). Without these the "Enable LoRA"
+    // checkbox never reaches the backend and a full fine-tune runs instead.
+    peft_enable: c.peft_enable,
+    peft_method_type: c.peft_enable ? c.peft_method_type || "LORA" : undefined,
+    peft_r: c.peft_enable ? c.peft_r : undefined,
+    peft_lora_alpha: c.peft_enable ? c.peft_lora_alpha : undefined,
+    peft_target_modules: c.peft_enable ? c.peft_target_modules : undefined,
+    peft_full_training_modules: c.peft_enable ? c.peft_full_training_modules : undefined,
+    peft_init_type: c.peft_enable ? c.peft_init_type : undefined,
     // Data augmentation
     augmentation_enable: c.augmentation_enable,
     augmentation_max_num_transforms: c.augmentation_max_num_transforms,
@@ -320,12 +334,16 @@ const ConfigurationMode: React.FC = () => {
       .finally(() => setHardwareLoading(false));
   }, [baseUrl, fetchWithHeaders, auth.status]);
 
-  useEffect(() => {
-    listSSHConfigs(baseUrl, fetchWithHeaders)
+  const reloadSSHConfigs = useCallback(() => {
+    return listSSHConfigs(baseUrl, fetchWithHeaders)
       .then(setSSHConfigs)
       .catch(() => setSSHConfigs([]))
       .finally(() => setSSHConfigsLoading(false));
   }, [baseUrl, fetchWithHeaders]);
+
+  useEffect(() => {
+    reloadSSHConfigs();
+  }, [reloadSSHConfigs]);
 
   const updateConfig = <T extends keyof TrainingConfig>(key: T, value: TrainingConfig[T]) => {
     setTrainingConfig((prev) => ({ ...prev, [key]: value }));
@@ -420,14 +438,20 @@ const ConfigurationMode: React.FC = () => {
     trainingConfig.target.runner === "ssh" && !trainingConfig.target.ssh_config_id;
   const localBlocked =
     trainingConfig.target.runner === "local" && localJobRunning;
+  const rabcIncompatible =
+    !!trainingConfig.sample_weighting_enable &&
+    !RABC_SUPPORTED_POLICIES.has(trainingConfig.policy_type);
   const startDisabled =
     isStarting ||
     !trainingConfig.dataset_repo_id.trim() ||
     localBlocked ||
+    rabcIncompatible ||
     (targetRequiresAuth && !authenticated) ||
     targetMissingFlavor ||
     targetMissingSSHConfig;
-  const startTooltip = localBlocked
+  const startTooltip = rabcIncompatible
+    ? "RA-BC sample weighting is only supported by SmolVLA / pi0 / pi0.5"
+    : localBlocked
     ? "Another local training is already running"
     : targetRequiresAuth && !authenticated
     ? "Log in to Hugging Face to use cloud compute"
@@ -452,6 +476,7 @@ const ConfigurationMode: React.FC = () => {
           hardwareLoading={hardwareLoading}
           sshConfigs={sshConfigs}
           sshConfigsLoading={sshConfigsLoading}
+          onSSHConfigsChanged={reloadSSHConfigs}
         />
         <div className="max-w-[1360px] mx-auto mt-6">
           {upload?.interrupted && !upload?.active && (

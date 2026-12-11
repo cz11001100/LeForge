@@ -78,7 +78,7 @@ on_error() {
         *uv*)     echo "  网络访问不了 astral.sh 时：pip install uv 后重跑" ;;
         *环境*)   echo "  uv 下 Python 3.12 超时：sudo apt install python3.12 python3.12-venv 后重跑" ;;
         *lerobot*) echo "  多为下载超时或磁盘不足。查 df -h ~ （需 ≥${NEED_GB}GB），再单独重试："
-                   echo "    uv pip install --python \$VENV/bin/python -e ./lerobot[core_scripts,feetech,smolvla,training,placo-dep]" ;;
+                   echo "    uv pip install --python \$VENV/bin/python -e ./lerobot[core_scripts,feetech,smolvla,training,placo-dep,remote,peft]" ;;
         *leforge*)  echo "  单独重试：uv pip install --python \$VENV/bin/python fastapi[standard] websockets uvicorn psutil paramiko" ;;
         *自检*)   echo "  依赖装了但代码对不上，把上面 [X] 的报错原文发给维护者" ;;
     esac
@@ -282,7 +282,7 @@ else
             || die "克隆失败：直连与 $GH_PROXY 都不通。换个网络，或手动 git clone 后在该目录里跑 bash install.sh"
     fi
 fi
-VENV="$ROOT/lerobot-env"
+VENV="$ROOT/leforge-env"
 VENV_PY="$VENV/bin/python"
 
 # ---------- uv ----------
@@ -394,10 +394,11 @@ elif [[ "$PROFILE" == full && "$(uname -s)" == Linux ]]; then
     uv pip install --python "$VENV_PY" --default-index "$TORCH_CUDA_INDEX" \
         "torch==2.7.1+cu128" "torchvision==0.22.1+cu128"
 fi
-info "安装本仓库的 lerobot（含 feetech 电机 / SmolVLA / 训练 / IK 依赖）..."
+info "安装本仓库的 lerobot（feetech / SmolVLA / 训练 / IK / 远程推理 / LoRA）..."
+info "  remote = Zenoh 远程推理（--inference.type=remote）；peft = LoRA 训练开关"
 info "  这步要下不少大包，约 5-15 分钟，请耐心等"
 uv pip install --python "$VENV_PY" \
-    -e "$ROOT/lerobot[core_scripts,feetech,smolvla,training,placo-dep]"
+    -e "$ROOT/lerobot[core_scripts,feetech,smolvla,training,placo-dep,remote,peft]"
 
 # 装完 lerobot 再确认一次 torch 仍是 CPU 版：lerobot 的依赖里 torch 是版本区间，
 # 理论上已被满足，但解析器一旦把候选集扩到 PyPI，就会选回不带 +cpu 的那个版本，
@@ -497,7 +498,7 @@ if [[ ! -f "$ROOT/leforge-run.sh" ]]; then
 # 启动 LeForge（代码与环境均来自本仓库）
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="$DIR/../LeForge_venv"; [[ -d "$VENV" ]] || VENV="$DIR/venv"
-[[ -d "$VENV" ]] || VENV="$DIR/lerobot-env"
+[[ -d "$VENV" ]] || VENV="$DIR/leforge-env"
 [[ -d "$VENV" ]] || { echo "[ERROR] 未找到环境，先跑 install.sh"; exit 1; }
 
 if [[ -n "${CONDA_DEFAULT_ENV:-}" ]]; then conda deactivate 2>/dev/null || true; fi
@@ -534,8 +535,11 @@ check() {  # check <说明> <python 表达式>
     fi
 }
 check "paramiko（SSH 远程训练/装环境）" "import paramiko"
+check "lerobot 版本（需 0.7+）"        "import lerobot; assert tuple(int(x) for x in lerobot.__version__.split('.')[:2]) >= (0,7), lerobot.__version__"
 check "lerobot 采集与数据集模块"        "from lerobot.scripts.lerobot_record import DatasetRecordConfig; from lerobot.datasets.lerobot_dataset import LeRobotDataset"
 check "SO-101 机械臂配置"              "from lerobot.robots.so_follower import SO101FollowerConfig"
+check "远程推理（Zenoh）"              "import zenoh, msgpack; from lerobot.inference.factory import RemoteInferenceConfig"
+check "LoRA 训练（PEFT）"              "import peft; from lerobot.configs.default import PeftConfig"
 check "rewards（RA-BC 打分）"          "from lerobot.rewards.robometer import compute_rabc_weights"
 check "LeForge 后端（启动入口）"          "import leforge.server"
 check "MuJoCo 仿真评测"                "import mujoco, gymnasium"
@@ -609,7 +613,7 @@ sed -i '/^# >>> LeForge/,/^# <<< LeForge/d' "$BASHRC"
 case ":\$PATH:" in *":\$HOME/.local/bin:"*) ;; *) export PATH="\$HOME/.local/bin:\$PATH" ;; esac
 leforge() {
     local root="$ROOT" venv=""
-    for cand in "\$root/lerobot-env" "\$root/venv" "\$root/../LeForge_venv"; do
+    for cand in "\$root/leforge-env" "\$root/venv" "\$root/../LeForge_venv"; do
         [[ -d "\$cand" ]] && { venv="\$cand"; break; }
     done
     [[ -n "\$venv" ]] || { echo "[leforge] 未找到环境，先执行: cd \$root && bash install.sh" >&2; return 1; }

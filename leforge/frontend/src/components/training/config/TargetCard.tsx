@@ -38,6 +38,9 @@ interface TargetCardProps extends ConfigComponentProps {
   loading: boolean;
   sshConfigs: SSHConfig[];
   sshConfigsLoading: boolean;
+  /** Re-fetch the list in place after save/delete. Reloading the page here
+   * would silently discard the rest of the training form. */
+  onSSHConfigsChanged: () => void | Promise<void>;
 }
 
 const emptySSHForm: SSHConfigInput = {
@@ -121,6 +124,7 @@ const TargetCard: React.FC<TargetCardProps> = ({
   loading,
   sshConfigs,
   sshConfigsLoading,
+  onSSHConfigsChanged,
 }) => {
   const { baseUrl, fetchWithHeaders } = useApi();
   const { toast } = useToast();
@@ -249,7 +253,7 @@ const TargetCard: React.FC<TargetCardProps> = ({
         key_path: sshForm.key_path || undefined,
         remote_workdir: sshForm.remote_workdir || undefined,
         hf_token: sshForm.hf_token || undefined,
-        use_cn_mirror: true,
+        use_cn_mirror: sshForm.use_cn_mirror,
       };
       if (editingSSHId) {
         await updateSSHConfig(baseUrl, fetchWithHeaders, editingSSHId, input);
@@ -263,7 +267,7 @@ const TargetCard: React.FC<TargetCardProps> = ({
       setSSHCommandText("");
       setEditingSSHId(null);
       setShowSSHForm(false);
-      window.location.reload();
+      await onSSHConfigsChanged();
     } catch (e) {
       toast({
         title: "保存失败",
@@ -301,13 +305,21 @@ const TargetCard: React.FC<TargetCardProps> = ({
   };
 
   const handleDeleteSSH = async (id: string) => {
+    const cfg = sshConfigs.find((c) => c.id === id);
+    if (
+      !window.confirm(
+        `确定删除 SSH 连接「${cfg?.name ?? id}」（${cfg ? `${cfg.username}@${cfg.host}:${cfg.port}` : id}）吗？此操作不可撤销。`,
+      )
+    ) {
+      return;
+    }
     try {
       await deleteSSHConfig(baseUrl, fetchWithHeaders, id);
       toast({ title: "SSH 配置已删除" });
       if (target.ssh_config_id === id) {
         updateConfig("target", { runner: "ssh" });
       }
-      window.location.reload();
+      await onSSHConfigsChanged();
     } catch (e) {
       toast({
         title: "删除失败",
@@ -547,9 +559,23 @@ const TargetCard: React.FC<TargetCardProps> = ({
                     className="bg-sky-100 border-sky-300 text-slate-900 text-sm mt-0.5"
                   />
                 </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700 md:col-span-2">
+                  <Checkbox
+                    checked={!!sshForm.use_cn_mirror}
+                    onCheckedChange={(v) =>
+                      setSSHForm({ ...sshForm, use_cn_mirror: v === true })
+                    }
+                  />
+                  安装依赖时使用国内镜像（HF_ENDPOINT / pip 镜像）
+                </label>
                 <Button
                   onClick={handleSaveSSH}
-                  disabled={sshCreating || !sshForm.host || !sshForm.password}
+                  disabled={
+                    sshCreating ||
+                    !sshForm.host ||
+                    !sshForm.username ||
+                    (!editingSSHId && !sshForm.password && !sshForm.key_path)
+                  }
                   size="sm"
                   className="w-full bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50"
                 >
@@ -670,7 +696,19 @@ const TargetCard: React.FC<TargetCardProps> = ({
                             if (!sshForm.hf_token) return;
                             try {
                               await updateSSHConfig(baseUrl, fetchWithHeaders, selectedSSH.id, {
-                                ...selectedSSH,
+                                name: selectedSSH.name,
+                                host: selectedSSH.host,
+                                port: selectedSSH.port,
+                                username: selectedSSH.username,
+                                // The API returns null for "unset"; the input
+                                // contract expects undefined.
+                                key_path: selectedSSH.key_path ?? undefined,
+                                remote_python: selectedSSH.remote_python,
+                                remote_workdir: selectedSSH.remote_workdir ?? undefined,
+                                // Omitting this would fall back to the body
+                                // default (false) and silently flip the mirror.
+                                use_cn_mirror: selectedSSH.use_cn_mirror,
+                                // Send the token only: no password is replayed.
                                 hf_token: sshForm.hf_token,
                               });
                               toast({

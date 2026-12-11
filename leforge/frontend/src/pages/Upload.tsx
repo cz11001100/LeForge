@@ -152,6 +152,9 @@ const Upload = () => {
   const [isLoadingDatasetInfo, setIsLoadingDatasetInfo] = useState(true);
 
   const [isUploading, setIsUploading] = useState(false);
+  // Never publish recorded robot data publicly by accident: private by default.
+  const [uploadPrivate, setUploadPrivate] = useState(true);
+  const [showUploadConfirm, setShowUploadConfirm] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState({
@@ -345,7 +348,7 @@ const Upload = () => {
         body: JSON.stringify({
           dataset_repo_id: datasetInfo.dataset_repo_id,
           tags: ["robotics", "lerobot"],
-          private: false,
+          private: uploadPrivate,
         }),
       });
 
@@ -869,7 +872,14 @@ const Upload = () => {
                 ) : null}
               </div>
 
-              <div className="flex flex-wrap justify-end gap-3">
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                <label className="mr-auto flex items-center gap-2 text-xs text-slate-700">
+                  <Checkbox
+                    checked={uploadPrivate}
+                    onCheckedChange={(v) => setUploadPrivate(v === true)}
+                  />
+                  {uploadPrivate ? "私有仓库（仅自己可见）" : "公开仓库（任何人可下载）"}
+                </label>
                 <Button
                   onClick={() => setViewerOpen(true)}
                   variant="outline"
@@ -879,7 +889,7 @@ const Upload = () => {
                   本地可视化
                 </Button>
                 <Button
-                  onClick={handleUploadToHub}
+                  onClick={() => setShowUploadConfirm(true)}
                   disabled={isUploading}
                   className="bg-blue-500 hover:bg-blue-600 text-white"
                 >
@@ -1179,6 +1189,42 @@ const Upload = () => {
           </div>
         </section>
       </div>
+
+      <AlertDialog
+        open={showUploadConfirm}
+        onOpenChange={setShowUploadConfirm}
+      >
+        <AlertDialogContent className="bg-sky-100 border-sky-300 text-slate-900">
+          <AlertDialogHeader>
+            <AlertDialogTitle>上传数据集到 HuggingFace Hub？</AlertDialogTitle>
+            <AlertDialogDescription className="text-slate-600">
+              将创建/更新仓库{" "}
+              <span className="font-mono text-slate-900">
+                {datasetInfo?.dataset_repo_id}
+              </span>
+              ，可见性为
+              <strong className={uploadPrivate ? "text-green-700" : "text-red-700"}>
+                {uploadPrivate ? "私有（仅自己可见）" : "公开（任何人可下载）"}
+              </strong>
+              。遥操视频可能包含真实环境画面，请确认后再继续。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="bg-sky-50 border-sky-300 text-slate-900 hover:bg-sky-200">
+              取消
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setShowUploadConfirm(false);
+                handleUploadToHub();
+              }}
+              className="bg-blue-500 hover:bg-blue-600 text-white"
+            >
+              确认上传
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={showDeleteConfirm} onOpenChange={setShowDeleteConfirm}>
         <AlertDialogContent className="bg-sky-100 border-sky-300 text-slate-900">

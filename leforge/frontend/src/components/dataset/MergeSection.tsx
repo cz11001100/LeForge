@@ -136,12 +136,19 @@ const MergeSection: React.FC = () => {
   const runMerge = async () => {
     setBusy(true);
     try {
-      const res = await apiRequest(baseUrl, fetchWithHeaders, "/dataset-merge", {
-        method: "POST",
-        body: { sources: picked, target_repo_id: target },
-        action: "Merge datasets",
-      });
-      setState({ running: true, target, sources: picked, ...res });
+      const res = await apiRequest<Partial<MergeState>>(
+        baseUrl,
+        fetchWithHeaders,
+        "/dataset-merge",
+        {
+          method: "POST",
+          body: { sources: picked, target_repo_id: target },
+          action: "Merge datasets",
+        },
+      );
+      // Server fields first, local intent last: the response may echo
+      // `running`, but this component owns that flag until the first poll.
+      setState({ ...res, running: true, target, sources: picked });
     } catch (e) {
       toast({
         title: "合并没跑起来",

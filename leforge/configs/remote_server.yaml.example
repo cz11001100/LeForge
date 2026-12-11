@@ -1,0 +1,74 @@
+# LeRobot 0.7 lerobot-policy-server 配置示例（Zenoh 远程推理服务端）
+#
+# 用法（在云端 GPU 机器上）：
+#   lerobot-policy-server --config_path=/path/to/server.yaml
+#
+# 前端「远程推理（Zenoh）」面板必须与本文件对齐：
+#   deployment = deployment
+#   semantics  = semantics
+#   endpoint   = zenoh.listen_endpoints 中本机可达的地址（如 tcp/<GPU-IP>:7447）
+#   mode       = execution.supported_modes 中的某个值
+#   --fps      = execution.action_fps（前端取自数据集帧率，默认 30，需保持一致）
+#
+# 关键约束：
+#   1. features / action_feature 的 name、shape、dtype、kind、names 顺序必须与
+#      checkpoint 的 config.json 完全一致，否则客户端握手会被拒绝。
+#   2. ACT checkpoint 若开了 temporal_ensemble_coeff，远程推理会拒绝——
+#      必须用 temporal_ensemble_coeff=null 的 checkpoint。
+#   3. Semantics 是自定义的命名空间字符串，两端逐字匹配即可，没有注册表。
+#   4. TLS / ACL 放在 zenoh.config_file 指向的 Zenoh JSON5 里，本文件不写证书。
+
+deployment: leforge_act
+model:
+  repo_or_path: /path/to/checkpoints/000050/pretrained_model  # 或 HF repo id
+  revision: null
+  device: cuda
+  tf32: true
+execution:
+  supported_modes: [chunk]        # 需要远程 RTC 时加 rtc_guided / rtc_trained
+  action_fps: 30.0
+  rtc:
+    enabled: false
+    mode: guided
+    execution_horizon: 10
+    max_guidance_weight: 10.0
+  action_deadline_s: 5.0
+  idle_timeout_s: 10.0
+  warmup_calls: 2
+  n_action_steps: null
+language:
+  enabled: false
+  deadline_s: 60.0
+  max_input_chars: 4096
+  max_output_chars: 8192
+zenoh:
+  mode: peer                      # 路由场景改 client + connect_endpoints
+  listen_endpoints: ["tcp/0.0.0.0:7447"]
+  connect_endpoints: []
+  config_file: null               # TLS/ACL 时指向 zenoh.json5
+  max_payload_bytes: 33554432
+  open_timeout_s: 10.0
+semantics: leforge_so100_act_v1
+robot_type: so101_follower
+features:
+  - name: observation.state
+    shape: [6]
+    dtype: float32
+    kind: tensor
+    names: [shoulder_pan.pos, shoulder_lift.pos, elbow_flex.pos,
+            wrist_flex.pos, wrist_roll.pos, gripper.pos]
+    semantics: leforge_so100_act_v1
+  - name: observation.images.front
+    shape: [480, 640, 3]
+    dtype: uint8
+    kind: rgb
+    semantics: leforge_so100_act_v1
+action_feature:
+  name: action
+  shape: [6]
+  dtype: float32
+  kind: tensor
+  names: [shoulder_pan.pos, shoulder_lift.pos, elbow_flex.pos,
+          wrist_flex.pos, wrist_roll.pos, gripper.pos]
+  semantics: leforge_so100_act_v1
+log_level: INFO

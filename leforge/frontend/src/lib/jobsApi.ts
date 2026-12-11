@@ -47,6 +47,15 @@ export interface TrainingRequest {
   policy_device?: string;
   policy_use_amp: boolean;
   policy_pretrained_path?: string;
+  // LoRA / PEFT (lerobot 0.7 native). Off by default; requires a pretrained
+  // checkpoint. Adapters are saved into the checkpoint and auto-loaded.
+  peft_enable?: boolean;
+  peft_method_type?: string;
+  peft_r?: number;
+  peft_lora_alpha?: number;
+  peft_target_modules?: string[];
+  peft_full_training_modules?: string[];
+  peft_init_type?: string;
   optimizer_type?: string;
   optimizer_lr?: number;
   optimizer_weight_decay?: number;
@@ -510,7 +519,13 @@ export interface PushStatus {
 export async function pushModelToHub(
   baseUrl: string,
   fetcher: Fetcher,
-  body: { job_id: string; repo_id?: string; step?: number | null; token?: string },
+  body: {
+    job_id: string;
+    repo_id?: string;
+    step?: number | null;
+    token?: string;
+    private?: boolean;
+  },
 ): Promise<{ message: string; repo_id: string }> {
   return apiRequest(baseUrl, fetcher, "/models/push-to-hub", {
     method: "POST",

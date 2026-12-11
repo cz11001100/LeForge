@@ -146,6 +146,37 @@ def handle_merge(request: MergeRequest) -> dict[str, Any]:
     with _merge_lock:
         if _merge_state.get("running"):
             return {"success": False, "status_code": 409, "message": "已有合并任务在跑"}
+        # Claim the slot *before* the slow work below (column stripping shells out
+        # and can run for minutes). Checking `running` here and only setting it
+        # after Popen left a window where two clicks both passed the check and
+        # merged into the same target directory.
+        _merge_state.update(
+            {
+                "running": True,
+                "starting": True,
+                "sources": list(request.sources),
+                "target": request.target_repo_id,
+                "pid": None,
+                "log_path": "",
+                "started_at": time.time(),
+                "exit_code": None,
+                "message": "准备合并…",
+            }
+        )
+
+    def _abort(message: str) -> dict[str, Any]:
+        """Release the claimed slot after a failure that never spawned a worker."""
+        with _merge_lock:
+            _merge_state.update(
+                {
+                    "running": False,
+                    "starting": False,
+                    "exit_code": -1,
+                    "message": message,
+                    "finished_at": time.time(),
+                }
+            )
+        return {"success": False, "status_code": 500, "message": message}
 
     cmd = build_merge_command(request)
     if request.drop_optional_columns and any(s["optional_columns"] for s in check["sources"]):
@@ -166,11 +197,7 @@ def handle_merge(request: MergeRequest) -> dict[str, Any]:
             ]
             code, err = _run_blocking(strip_cmd)
             if code != 0:
-                return {
-                    "success": False,
-                    "status_code": 500,
-                    "message": f"去掉 {source['repo_id']} 的多余列失败：{err[-300:]}",
-                }
+                return _abort(f"去掉 {source['repo_id']} 的多余列失败：{err[-300:]}")
             # lerobot's remove_feature drops the column from the data and from
             # info.json but leaves `stats/<feature>/*` in meta/episodes. Those
             # orphans then get unioned into the merge and make the result
@@ -185,7 +212,7 @@ def handle_merge(request: MergeRequest) -> dict[str, Any]:
         proc = subprocess.Popen(cmd, stdout=handle, stderr=subprocess.STDOUT)
     except Exception as exc:
         logger.exception("Failed to start merge")
-        return {"success": False, "status_code": 500, "message": f"启动合并失败: {exc}"}
+        return _abort(f"启动合并失败: {exc}")
 
     def pump() -> None:
         code = proc.wait()
@@ -193,19 +220,29 @@ def handle_merge(request: MergeRequest) -> dict[str, Any]:
         if code == 0:
             _normalize(_cache_root() / request.target_repo_id, request.target_repo_id)
         with _merge_lock:
-            _merge_state.update({"running": False, "exit_code": code, "finished_at": time.time()})
+            _merge_state.update(
+                {
+                    "running": False,
+                    "starting": False,
+                    "exit_code": code,
+                    "message": "合并完成" if code == 0 else f"合并失败（退出码 {code}），看日志排查",
+                    "finished_at": time.time(),
+                }
+            )
         logger.info("Merge finished (rc=%s) -> %s", code, request.target_repo_id)
 
     with _merge_lock:
         _merge_state.update(
             {
                 "running": True,
+                "starting": False,
                 "sources": list(request.sources),
                 "target": request.target_repo_id,
                 "pid": proc.pid,
                 "log_path": str(log_path),
                 "started_at": time.time(),
                 "exit_code": None,
+                "message": "合并中…",
             }
         )
     threading.Thread(target=pump, name="dataset-merge-watcher", daemon=True).start()
