@@ -413,7 +413,13 @@ const ConfigurationMode: React.FC = () => {
     );
   }
 
-  const targetRequiresAuth = trainingConfig.target.runner === "hf_cloud";
+  // Cloud runners (HF Jobs and SSH) pull datasets from the Hub. A sim
+  // recording under local/... is auto-published privately at job start, which
+  // needs an authenticated Hugging Face account — including for SSH targets.
+  const datasetNeedsHubUpload = trainingConfig.dataset_repo_id.startsWith("local/");
+  const targetRequiresAuth =
+    trainingConfig.target.runner === "hf_cloud" ||
+    (trainingConfig.target.runner === "ssh" && datasetNeedsHubUpload);
   const targetMissingFlavor =
     trainingConfig.target.runner === "hf_cloud" && !trainingConfig.target.flavor;
   const targetMissingSSHConfig =

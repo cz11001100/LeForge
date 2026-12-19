@@ -33,11 +33,23 @@ from lerobot.teleoperators.keyboard import KeyboardEndEffectorTeleop, KeyboardEn
 
 TELEOP_MODE_LEADER = "leader"
 TELEOP_MODE_KEYBOARD_EE = "keyboard_ee"
+TELEOP_MODE_KEYBOARD_JOINT = "keyboard_joint"
+TELEOP_MODE_SIM_EXPERT = "sim_expert"
+SO101_MOTOR_NAMES = (
+    "shoulder_pan",
+    "shoulder_lift",
+    "elbow_flex",
+    "wrist_flex",
+    "wrist_roll",
+    "gripper",
+)
 
 
 def normalize_teleop_mode(value: str | None) -> str:
     """Map an incoming mode string onto a known mode; anything else is leader."""
-    return TELEOP_MODE_KEYBOARD_EE if value == TELEOP_MODE_KEYBOARD_EE else TELEOP_MODE_LEADER
+    if value in (TELEOP_MODE_KEYBOARD_EE, TELEOP_MODE_KEYBOARD_JOINT, TELEOP_MODE_SIM_EXPERT):
+        return value
+    return TELEOP_MODE_LEADER
 
 
 def so101_urdf_path() -> Path:
@@ -56,6 +68,14 @@ class LeForgeKeyboardEE(KeyboardEndEffectorTeleop):
     def _on_release(self, key):
         char = getattr(key, "char", None)
         self.event_queue.put((char if isinstance(char, str) else key, False))
+
+    def get_action(self):
+        action = super().get_action()
+        # Upstream's left-Ctrl release path computes 0-1 = -1. Normalize any
+        # released/invalid value to "stay" before the IK pipeline sees it.
+        if action.get("gripper") not in (0, 1, 2):
+            action["gripper"] = 1.0
+        return action
 
 
 def make_keyboard_ee_teleop() -> LeForgeKeyboardEE:
@@ -86,7 +106,10 @@ class KeyboardEEToTarget(RobotActionProcessorStep):
         out["target_wx"] = 0.0
         out["target_wy"] = 0.0
         out["target_wz"] = 0.0
-        out["gripper_vel"] = gripper
+        # GripperVelocityToJoint uses SO100's sign convention (larger joint
+        # position = closed). SO101 uses 0=closed, 100=open, so swap the two
+        # discrete endpoints before that processor integrates them.
+        out["gripper_vel"] = {0.0: 2.0, 2.0: 0.0}.get(gripper, gripper)
         return out
 
     def transform_features(self, features):
@@ -100,7 +123,13 @@ def build_keyboard_ee_pipeline(
     max_step_m: float = 0.05,
 ) -> RobotProcessorPipeline[tuple[RobotAction, RobotObservation], RobotAction]:
     """Deltas -> EE target -> bounds -> gripper -> IK -> ``<motor>.pos`` joints."""
-    motor_names = list(robot.bus.motors.keys())
+    # Both SO101Follower and SimRobot expose the same ``<motor>.pos`` action
+    # schema, but a custom EnvHub may order them differently. FK/IK and the
+    # gripper processor must use the URDF order, not dictionary insertion order.
+    available = {name.removesuffix(".pos") for name in robot.action_features}
+    if available != set(SO101_MOTOR_NAMES):
+        raise ValueError(f"Keyboard EE requires SO101 motors {SO101_MOTOR_NAMES}, got {sorted(available)}")
+    motor_names = list(SO101_MOTOR_NAMES)
     kinematics = RobotKinematics(
         urdf_path=str(so101_urdf_path()),
         target_frame_name="gripper_frame_link",
@@ -120,7 +149,7 @@ def build_keyboard_ee_pipeline(
                 end_effector_bounds={"min": [-1.0, -1.0, -1.0], "max": [1.0, 1.0, 1.0]},
                 max_ee_step_m=max_step_m,
             ),
-            GripperVelocityToJoint(discrete_gripper=True),
+            GripperVelocityToJoint(discrete_gripper=True, motor_names=motor_names),
             InverseKinematicsEEToJoints(
                 kinematics=kinematics,
                 motor_names=motor_names,

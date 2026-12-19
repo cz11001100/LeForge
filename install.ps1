@@ -234,7 +234,7 @@ if ($LocalRepo) {
     # 走依赖解析会绕过上面装好的本地 lerobot，把 GitHub 上的另一份装进来。
     Say "安装 LeForge 运行依赖..."
     & $Uv.Source @Pip "fastapi[standard]>=0.115.12" "websockets>=15.0.1" "uvicorn>=0.24.0" `
-        "psutil>=5.9.0" "paramiko>=3.4.0" "mujoco>=3.3.0,<4" "gymnasium>=0.29" `
+        "psutil>=5.9.0" "paramiko>=3.4.0" "mujoco>=4.0.1,<5" "gymnasium>=0.29" `
         "imageio>=2.31" "h5py>=3.10" "zarr>=2.18,<3" "pygrabber>=0.2"
     if ($LASTEXITCODE -ne 0) { Fail "LeForge 依赖安装失败（退出码 $LASTEXITCODE）。" }
 

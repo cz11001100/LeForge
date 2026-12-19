@@ -54,7 +54,8 @@ interface RecordingConfig {
   push_to_hub: boolean;
   resume: boolean;
   streaming_encoding: boolean;
-  teleop_mode?: "leader" | "keyboard_ee";
+  teleop_mode?: "leader" | "keyboard_joint" | "keyboard_ee" | "sim_expert";
+  backend?: "hardware" | "sim";
 }
 
 type Phase = "preparing" | "recording" | "resetting" | "completed";
@@ -478,9 +479,9 @@ const Recording = () => {
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
         return;
       }
-      // Keyboard EE drives the arm with the arrow keys; don't also trigger the
-      // episode shortcuts or every nudge would exit/re-record the episode.
-      const arrowIsTeleop = (recordingConfig?.teleop_mode ?? getTeleopMode()) === "keyboard_ee";
+      // Keyboard teleoperation drives the arm with the arrow keys; don't also trigger
+      // the episode shortcuts or every nudge would exit/re-record the episode.
+      const arrowIsTeleop = (recordingConfig?.teleop_mode ?? getTeleopMode()) !== "leader";
       if (!arrowIsTeleop && (e.key === " " || e.code === "Space" || e.key === "ArrowRight")) {
         e.preventDefault();
         handlersRef.current.handleExitEarly();

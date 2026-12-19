@@ -68,8 +68,17 @@ from .record import (
     handle_stop_recording,
     handle_upload_dataset,
 )
+from .replay import (
+    ReplayRequest,
+    handle_replay_status,
+    handle_start_replay,
+    handle_stop_replay,
+    replay_camera_feed_frames,
+)
 from .rollout import (
     InferenceRequest,
+    InferenceResetRequest,
+    InferenceSceneRequest,
     TakeoverRequest,
     handle_aim_fit,
     handle_bon_candidates,
@@ -81,6 +90,8 @@ from .rollout import (
     handle_inference_snapshot,
     handle_inference_status,
     handle_inference_takeover,
+    handle_reset_inference,
+    handle_switch_inference_scene,
     handle_start_inference,
     handle_stop_inference,
     inference_camera_frames,
@@ -123,15 +134,20 @@ from .ssh_remote_env import start_sarm_training_remote as _start_sarm_training
 
 # Import our custom teleoperation functionality
 from .teleoperate import (
+    ResetTeleoperationRequest,
     SetTeleopModeRequest,
     TeleoperateRequest,
     UpdateEmaRequest,
     handle_get_joint_positions,
+    handle_release_keys,
+    handle_reset_ball,
+    handle_reset_teleoperation,
     handle_set_teleop_mode,
     handle_start_teleoperation,
     handle_stop_teleoperation,
     handle_teleoperation_status,
     handle_update_ema,
+    teleoperation_camera_feed_frames,
 )
 
 # Training is now job-based; see app/jobs.py.
@@ -382,6 +398,23 @@ def teleoperate_arm(request: TeleoperateRequest):
     return handle_start_teleoperation(request, manager)
 
 
+@app.post("/release-keys")
+def release_keys():
+    """Clear held keys after the teleoperation page loses focus."""
+    return handle_release_keys()
+
+
+@app.post("/reset-ball")
+def reset_ball():
+    """Put the task balls back without resetting the arm (sim only)."""
+    return handle_reset_ball()
+
+
+@app.post("/reset-teleoperation")
+def reset_teleoperation(request: ResetTeleoperationRequest):
+    return handle_reset_teleoperation(request)
+
+
 @app.post("/stop-teleoperation")
 def stop_teleoperation():
     """Stop the current teleoperation session"""
@@ -437,6 +470,22 @@ def stop_inference():
 @app.get("/inference-status")
 def inference_status():
     return handle_inference_status()
+
+
+@app.post("/inference-reset")
+def inference_reset(request: InferenceResetRequest):
+    result = handle_reset_inference(request)
+    if not result.get("success"):
+        raise HTTPException(status_code=result.get("status_code", 500), detail=result.get("message"))
+    return result
+
+
+@app.post("/inference-scene")
+def inference_scene(request: InferenceSceneRequest):
+    result = handle_switch_inference_scene(request)
+    if not result.get("success"):
+        raise HTTPException(status_code=result.get("status_code", 500), detail=result.get("message"))
+    return result
 
 
 @app.post("/inference-snapshot")
@@ -939,6 +988,52 @@ def recording_status():
     return result
 
 
+@app.get("/teleoperation-camera-feed/{cam_key}")
+def teleoperation_camera_feed(cam_key: str):
+    """Live MJPEG preview of one SimRobot camera during teleoperation."""
+    from .teleoperate import teleoperation_active
+
+    if not teleoperation_active:
+        raise HTTPException(status_code=409, detail="No active teleoperation session")
+    return StreamingResponse(
+        teleoperation_camera_feed_frames(cam_key),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.post("/start-replay")
+def start_replay(request: ReplayRequest):
+    result = handle_start_replay(request)
+    if not result.get("success"):
+        raise HTTPException(status_code=result.get("status_code", 500), detail=result.get("message"))
+    return result
+
+
+@app.post("/stop-replay")
+def stop_replay():
+    result = handle_stop_replay()
+    if not result.get("success"):
+        raise HTTPException(status_code=result.get("status_code", 500), detail=result.get("message"))
+    return result
+
+
+@app.get("/replay-status")
+def replay_status():
+    return handle_replay_status()
+
+
+@app.get("/replay-camera-feed/{cam_key}")
+def replay_camera_feed(cam_key: str):
+    from .replay import replay_active
+
+    if not replay_active:
+        raise HTTPException(status_code=409, detail="No active replay session")
+    return StreamingResponse(
+        replay_camera_feed_frames(cam_key),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
 @app.get("/camera-feed/{cam_key}")
 def camera_feed(cam_key: str):
     """Live MJPEG preview of one configured camera during an active recording.
@@ -1307,6 +1402,14 @@ def jobs_upload_progress():
     from .runners.ssh_remote import upload_progress
 
     return upload_progress()
+
+
+@app.get("/jobs/dataset-upload-status")
+def jobs_dataset_upload_status():
+    """Local dataset copies going to a pod before training starts."""
+    from .jobs import dataset_upload_status
+
+    return dataset_upload_status()
 
 
 @app.post("/jobs/upload-cancel")

@@ -88,14 +88,11 @@ class EEReferenceAndDelta(RobotActionProcessorStep):
         if self.use_ik_solution and complementary_data is not None and "IK_solution" in complementary_data:
             q_raw = complementary_data["IK_solution"]
         else:
+            missing = [f"{name}.pos" for name in self.motor_names if f"{name}.pos" not in observation]
+            if missing:
+                raise ValueError(f"Joints observation is missing motor positions: {missing}")
             q_raw = np.array(
-                [
-                    float(v)
-                    for k, v in observation.items()
-                    if isinstance(k, str)
-                    and k.endswith(".pos")
-                    and k.removesuffix(".pos") in self.motor_names
-                ],
+                [float(observation[f"{name}.pos"]) for name in self.motor_names],
                 dtype=float,
             )
 
@@ -394,6 +391,7 @@ class GripperVelocityToJoint(RobotActionProcessorStep):
     clip_min: float = 0.0
     clip_max: float = 100.0
     discrete_gripper: bool = False
+    motor_names: list[str] | None = None
 
     def action(self, action: RobotAction) -> RobotAction:
         raw_observation = self.transition.get(TransitionKey.OBSERVATION)
@@ -405,10 +403,21 @@ class GripperVelocityToJoint(RobotActionProcessorStep):
 
         observation = raw_observation.copy()
 
-        q_raw = np.array(
-            [float(v) for k, v in observation.items() if isinstance(k, str) and k.endswith(".pos")],
-            dtype=float,
-        )
+        if self.motor_names is not None:
+            missing = [f"{name}.pos" for name in self.motor_names if f"{name}.pos" not in observation]
+            if missing:
+                raise ValueError(f"Joints observation is missing motor positions: {missing}")
+            q_raw = np.array(
+                [float(observation[f"{name}.pos"]) for name in self.motor_names],
+                dtype=float,
+            )
+            gripper_key = f"{self.motor_names[-1]}.pos"
+        else:
+            position_keys = [key for key in observation if isinstance(key, str) and key.endswith(".pos")]
+            if not position_keys:
+                raise ValueError("Joints observation is require for computing robot kinematics")
+            q_raw = np.array([float(observation[key]) for key in position_keys], dtype=float)
+            gripper_key = position_keys[-1]
         if q_raw is None:
             raise ValueError("Joints observation is require for computing robot kinematics")
 
@@ -421,7 +430,7 @@ class GripperVelocityToJoint(RobotActionProcessorStep):
         # Compute desired gripper position
         delta = gripper_vel * float(self.speed_factor)
         # TODO: This assumes gripper is the last specified joint in the robot
-        gripper_pos = float(np.clip(q_raw[-1] + delta, self.clip_min, self.clip_max))
+        gripper_pos = float(np.clip(float(observation[gripper_key]) + delta, self.clip_min, self.clip_max))
         action["ee.gripper_pos"] = gripper_pos
 
         return action

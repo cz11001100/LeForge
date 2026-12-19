@@ -21,6 +21,7 @@ branches here — the parts that matter for safety."""
 
 from __future__ import annotations
 
+import io
 import json
 
 import pytest
@@ -37,6 +38,11 @@ def _reset_rollout_globals(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rollout, "_inference_started_at", None)
     monkeypatch.setattr(rollout, "_inference_rollout_started_at", None)
     monkeypatch.setattr(rollout, "_inference_meta", {})
+    monkeypatch.setattr(rollout, "_inference_remaining_runs", 0)
+    monkeypatch.setattr(rollout, "_inference_current_run", 0)
+    monkeypatch.setattr(rollout, "_inference_restart_config", {})
+    monkeypatch.setattr(rollout, "_inference_setup_retries", 0)
+    monkeypatch.setattr(rollout, "_inference_last_exit_at", 0.0)
 
 
 def test_inference_request_rejects_missing_required_fields() -> None:
@@ -59,6 +65,157 @@ def test_inference_request_has_expected_defaults() -> None:
     assert req.task == ""
     assert req.cameras == {}
     assert req.duration_s == 60
+
+
+def test_inference_request_supports_sim_without_follower_calibration() -> None:
+    from leforge.rollout import InferenceRequest
+
+    req = InferenceRequest(
+        backend="sim",
+        policy_ref="user/repo@checkpoints/000050",
+        sim_task="grasp the blue ball",
+        sim_seed=1000,
+    )
+    assert req.backend == "sim"
+    assert req.follower_port == ""
+    assert req.follower_config == ""
+    assert req.sim_task == "grasp the blue ball"
+    assert req.sim_seed == 1000
+
+
+def test_handle_start_simulation_inference_builds_sim_robot_command(monkeypatch, tmp_path) -> None:
+    from leforge import rollout
+
+    captured: dict = {}
+
+    class _Proc:
+        pid = 4321
+        stdin = io.BytesIO()
+        stdout = None
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return _Proc()
+
+    class _Thread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(rollout, "_resolve_policy_path", lambda ref: str(tmp_path / "model"))
+    monkeypatch.setattr(rollout, "_detect_device", lambda: "cpu")
+    monkeypatch.setattr(rollout, "_hf_offline_env", lambda path: {})
+    monkeypatch.setattr(rollout.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(rollout.threading, "Thread", _Thread)
+    monkeypatch.setattr(
+        rollout,
+        "setup_follower_calibration_file",
+        lambda cfg: (_ for _ in ()).throw(AssertionError("sim must not require follower calibration")),
+    )
+
+    request = rollout.InferenceRequest(
+        backend="sim",
+        policy_ref="user/repo@checkpoints/000050",
+        task="grasp the blue ball",
+        sim_task="grasp the blue ball",
+        sim_seed=1000,
+        duration_s=2,
+    )
+    result = rollout.handle_start_inference(request)
+
+    assert result["success"] is True
+    cmd = captured["cmd"]
+    assert "--robot.type=sim" in cmd
+    assert "--robot.env.type=envhub" in cmd
+    assert "--leforge.sim_seed=1000" in cmd
+    assert "--task=grasp the blue ball" in cmd
+    assert not any(arg.startswith("--robot.port=") for arg in cmd)
+    assert "--robot.id=leforge_sim" in cmd
+
+
+def test_switch_simulation_scene_restarts_with_matching_policy_prompt(monkeypatch) -> None:
+    from leforge import rollout
+
+    monkeypatch.setattr(rollout, "inference_active", True)
+    monkeypatch.setattr(rollout, "_inference_proc", object())
+    monkeypatch.setattr(rollout, "_inference_meta", {"backend": "sim"})
+    monkeypatch.setattr(
+        rollout,
+        "_inference_restart_config",
+        {"backend": "sim", "policy_ref": "local/model", "n_runs": 2, "task": "grasp the red ball"},
+    )
+    monkeypatch.setattr(rollout, "handle_stop_inference", lambda: {"success": True})
+    captured: dict = {}
+
+    def fake_start(request):
+        captured.update(request.model_dump())
+        return {"success": True, "message": "started"}
+
+    monkeypatch.setattr(rollout, "handle_start_inference", fake_start)
+
+    result = rollout.handle_switch_inference_scene(
+        rollout.InferenceSceneRequest(task="grasp the blue ball", seed=1000)
+    )
+
+    assert result["success"] is True
+    assert result["restarted"] is True
+    assert captured["task"] == "grasp the blue ball"
+    assert captured["sim_task"] == "grasp the blue ball"
+    assert captured["sim_seed"] == 1000
+    assert captured["n_runs"] == 2
+
+
+def test_sim_reset_trigger_resets_robot_and_planner(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from leforge import smooth_rollout
+
+    calls: list[tuple[int | None, bool, bool]] = []
+
+    class _Inner:
+        def start_episode(self, seed=None):
+            calls.append((seed, False, False))
+
+    class _Wrapper:
+        inner = _Inner()
+
+        def start_episode(self, seed=None):
+            self.inner.start_episode(seed=seed)
+
+        def get_observation(self):
+            return {"shoulder_pan.pos": 1.0}
+
+    class _Engine:
+        def reset(self):
+            calls.append((None, True, False))
+
+    class _Interpolator:
+        def reset(self):
+            calls.append((None, False, True))
+
+    strategy = SimpleNamespace(_engine=_Engine(), _interpolator=_Interpolator(), _cached_obs_processed=object())
+    ctx = SimpleNamespace(hardware=SimpleNamespace(robot_wrapper=_Wrapper(), initial_position=None))
+    monkeypatch.setattr(smooth_rollout, "_PREVIEW_DIR", tmp_path)
+    (tmp_path / smooth_rollout._RESET_FILE).write_text(json.dumps({"seed": 1000}))
+
+    smooth_rollout._consume_sim_reset(ctx, strategy)
+
+    assert (1000, False, False) in calls
+    assert (None, True, False) in calls
+    assert (None, False, True) in calls
+    assert not (tmp_path / smooth_rollout._RESET_FILE).exists()
+    assert ctx.hardware.initial_position == {"shoulder_pan.pos": 1.0}
 
 
 def test_detect_device_returns_cpu_when_neither_cuda_nor_mps(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -253,6 +410,16 @@ def test_handle_start_inference_blocked_when_recording_active(monkeypatch) -> No
     assert result["success"] is False
     assert result["status_code"] == 409
     assert "Recording" in result["message"]
+
+
+def test_handle_start_inference_blocked_when_replay_active(monkeypatch) -> None:
+    from leforge.rollout import handle_start_inference
+
+    monkeypatch.setattr("leforge.replay.replay_active", True)
+    result = handle_start_inference(_stub_request())
+    assert result["success"] is False
+    assert result["status_code"] == 409
+    assert "replay" in result["message"].lower()
 
 
 def test_handle_start_inference_blocked_when_already_active(monkeypatch) -> None:

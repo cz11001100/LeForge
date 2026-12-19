@@ -23,15 +23,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from lerobot.scripts.lerobot_record import DatasetRecordConfig
+from lerobot.configs.video import RGBEncoderConfig
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
-from lerobot.robots.so_follower import SO101FollowerConfig
-from lerobot.utils.constants import HF_LEROBOT_HOME
-
-# Import the main record functionality to reuse it
-from lerobot.scripts.lerobot_record import RecordConfig
+from lerobot.scripts.lerobot_record import DatasetRecordConfig, RecordConfig
 from lerobot.teleoperators.keyboard import KeyboardEndEffectorTeleopConfig
 from lerobot.teleoperators.so_leader import SO101LeaderConfig
+from lerobot.utils.constants import HF_LEROBOT_HOME
 
 from .dataset_repair import (
     DatasetRepairError,
@@ -41,13 +38,28 @@ from .dataset_repair import (
 )
 from .keyboard_ee import (
     TELEOP_MODE_KEYBOARD_EE,
+    TELEOP_MODE_KEYBOARD_JOINT,
+    TELEOP_MODE_LEADER,
+    TELEOP_MODE_SIM_EXPERT,
     build_keyboard_ee_pipeline,
     make_keyboard_ee_teleop,
     normalize_teleop_mode,
 )
+from .keyboard_joint import (
+    KeyboardJointTeleopConfig,
+    build_keyboard_joint_pipeline,
+    make_keyboard_joint_teleop,
+)
+from .robot_factory import (
+    ROBOT_BACKEND_HARDWARE,
+    ROBOT_BACKEND_SIM,
+    create_robot_config,
+    normalize_robot_backend,
+)
 from .utils.config import (
     setup_calibration_files,
     setup_follower_calibration_file,
+    setup_leader_calibration_file,
     with_leforge_tag,
 )
 from .utils.devices import safe_disconnect_device
@@ -90,10 +102,12 @@ upload_progress: dict[str, Any] = {
 
 
 class RecordingRequest(BaseModel):
-    leader_port: str
-    follower_port: str
-    leader_config: str
-    follower_config: str
+    # Hardware fields are optional so SimRobot can record without a serial
+    # follower. Dataset identity and task remain mandatory for every backend.
+    leader_port: str = ""
+    follower_port: str = ""
+    leader_config: str = ""
+    follower_config: str = ""
     dataset_repo_id: str
     single_task: str
     num_episodes: int = 5
@@ -110,10 +124,18 @@ class RecordingRequest(BaseModel):
     test_mode: bool = False  # Skip robot connection for testing
     ema_alpha: float | None = None  # EMA low-pass filter for jitter reduction
     teleop_mode: str = "leader"  # "leader" or "keyboard_ee"
+    backend: str = ROBOT_BACKEND_HARDWARE  # "hardware" or "sim"
+    sim_env: str = ""
+    sim_task_id: int | None = None
+    sim_task: str = ""
+    sim_episode_length: int | None = None
 
 
 class UploadRequest(BaseModel):
     dataset_repo_id: str
+    # Where to publish when the local id is not a Hub namespace the user owns
+    # (sim recordings use ``local/<name>``). Defaults to dataset_repo_id.
+    target_repo_id: str | None = None
     tags: list[str] = []
     private: bool = False
 
@@ -233,47 +255,97 @@ def _build_camera_configs(cameras: dict, default_backend) -> dict:
     return camera_configs
 
 
+def _validate_recording_request(request: RecordingRequest, mode: str, backend: str) -> str | None:
+    """Return a user-facing error when the selected backend lacks inputs."""
+    if mode == TELEOP_MODE_SIM_EXPERT and backend != ROBOT_BACKEND_SIM:
+        return "The scripted sim expert only drives the simulator backend."
+    if backend == ROBOT_BACKEND_SIM:
+        if mode == TELEOP_MODE_LEADER and (not request.leader_port or not request.leader_config):
+            return "Leader recording of the simulator requires a leader port and calibration."
+        return None
+
+    required = {
+        "follower port": request.follower_port,
+        "follower calibration": request.follower_config,
+    }
+    if mode == TELEOP_MODE_LEADER:
+        required["leader port"] = request.leader_port
+        required["leader calibration"] = request.leader_config
+    missing = [name for name, value in required.items() if not value]
+    if missing:
+        return f"Hardware recording requires: {', '.join(missing)}."
+    return None
+
+
 def create_record_config(request: RecordingRequest) -> RecordConfig:
-    """Create a RecordConfig from the recording request"""
-    logger.info(f"Recording request ema_alpha: {request.ema_alpha}")
+    """Create a RecordConfig from the recording request."""
+    logger.info("Recording request backend=%s ema_alpha=%s", request.backend, request.ema_alpha)
     mode = normalize_teleop_mode(request.teleop_mode)
+    backend = normalize_robot_backend(request.backend)
+    validation_error = _validate_recording_request(request, mode, backend)
+    if validation_error:
+        raise ValueError(validation_error)
 
-    # Setup calibration files. Keyboard mode never touches the leader.
-    if mode == TELEOP_MODE_KEYBOARD_EE:
-        follower_config_name = setup_follower_calibration_file(request.follower_config)
-    else:
-        _, follower_config_name = setup_calibration_files(
-            request.leader_config, request.follower_config
+    # Simulation never requires follower calibration. A physical leader can
+    # still drive it, so only that device needs calibration setup.
+    if backend == ROBOT_BACKEND_SIM:
+        follower_config_name = ""
+        leader_config_name = (
+            setup_leader_calibration_file(request.leader_config)
+            if mode == TELEOP_MODE_LEADER
+            else ""
         )
+        camera_configs = {}
+    else:
+        if mode != TELEOP_MODE_LEADER:
+            leader_config_name = ""
+            follower_config_name = setup_follower_calibration_file(request.follower_config)
+        else:
+            leader_config_name, follower_config_name = setup_calibration_files(
+                request.leader_config, request.follower_config
+            )
 
-    # Convert the frontend camera dict into OpenCVCameraConfig objects. Backend
-    # defaults to the platform pin unless the request overrides it per camera.
-    camera_configs = _build_camera_configs(request.cameras, _platform_backend())
+        # Convert the frontend camera dict into OpenCVCameraConfig objects.
+        # Backend defaults to the platform pin unless the request overrides it.
+        camera_configs = _build_camera_configs(request.cameras, _platform_backend())
 
-    # Exposure/gain have no place in OpenCVCameraConfig; leforge.v4l2 holds them
-    # aside and applies them right after each camera connects.
-    from .v4l2 import configure_manual_controls
+        # Exposure/gain have no place in OpenCVCameraConfig; leforge.v4l2 holds
+        # them aside and applies them right after each camera connects.
+        from .v4l2 import configure_manual_controls
 
-    configure_manual_controls(request.cameras)
+        configure_manual_controls(request.cameras)
 
-    # Create robot config
-    robot_config = SO101FollowerConfig(
-        port=request.follower_port,
-        id=follower_config_name,
+    robot_config = create_robot_config(
+        backend=backend,
+        follower_port=request.follower_port,
+        follower_config_name=follower_config_name,
         cameras=camera_configs,
         ema_alpha=request.ema_alpha,
+        sim_env=request.sim_env,
+        sim_task_id=request.sim_task_id,
+        sim_task=request.sim_task,
+        sim_episode_length=request.sim_episode_length
+        or max(400, int(request.episode_time_s * request.fps) + 1),
     )
-    logger.info(f"Recording robot config created with ema_alpha={robot_config.ema_alpha}")
+    logger.info("Recording Robot config created: type=%s", robot_config.type)
 
     # Create teleop config: the leader arm, or a keyboard listener whose
     # Cartesian deltas are turned into joints by the IK pipeline in the loop.
-    if mode == TELEOP_MODE_KEYBOARD_EE:
+    if mode == TELEOP_MODE_SIM_EXPERT:
+        from .sim_expert_teleop import SimExpertTeleopConfig
+
+        teleop_config = SimExpertTeleopConfig(id="leforge_sim_expert")
+        logger.info("Recording teleop mode: sim_expert (scripted grasp planner)")
+    elif mode == TELEOP_MODE_KEYBOARD_EE:
         teleop_config = KeyboardEndEffectorTeleopConfig(id="leforge_keyboard")
         logger.info("Recording teleop mode: keyboard_ee (IK)")
+    elif mode == TELEOP_MODE_KEYBOARD_JOINT:
+        teleop_config = KeyboardJointTeleopConfig(id="leforge_keyboard_joint")
+        logger.info("Recording teleop mode: keyboard_joint (direct joints)")
     else:
         teleop_config = SO101LeaderConfig(
             port=request.leader_port,
-            id=request.leader_config.removesuffix(".json"),
+            id=leader_config_name,
         )
 
     # Create dataset config
@@ -292,6 +364,12 @@ def create_record_config(request: RecordingRequest) -> RecordConfig:
         private=request.private,
         streaming_encoding=request.streaming_encoding,
     )
+
+    if backend == ROBOT_BACKEND_SIM:
+        # SVT-AV1's software encoder saturated this CPU and cut the control loop
+        # to ~5 Hz. H.264 keeps the same LeRobot MP4 schema while sustaining the
+        # scene's 30 Hz control rate in the measured smoke test.
+        dataset_config.rgb_encoder = RGBEncoderConfig(vcodec="h264", preset="fast", crf=23)
 
     # Create the main record config
     record_config = RecordConfig(
@@ -321,7 +399,7 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
         phase_start_time, \
         last_recording_info
 
-    from . import rollout as _rollout, teleoperate as _teleoperate
+    from . import replay as _replay, rollout as _rollout, teleoperate as _teleoperate
 
     # Claim the active flag under the lock so two concurrent starts can't both
     # pass the precondition check.
@@ -332,6 +410,8 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
             return {"success": False, "message": "Teleoperation is currently active. Stop it first."}
         if _rollout.inference_active:
             return {"success": False, "message": "Inference is currently active. Stop it first."}
+        if _replay.replay_active:
+            return {"success": False, "message": "Dataset replay is currently active. Stop it first."}
         recording_active = True
         recording_thread = None
         recording_events = None
@@ -448,6 +528,7 @@ def handle_start_recording(request: RecordingRequest) -> dict[str, Any]:
             "message": "Recording started successfully",
             "dataset_id": request.dataset_repo_id,
             "num_episodes": request.num_episodes,
+            "backend": normalize_robot_backend(request.backend),
         }
 
     except Exception as e:
@@ -523,8 +604,10 @@ def handle_recording_status() -> dict[str, Any]:
             logger.info("📡 RECORDING STATUS REQUEST: Session has ended - frontend should stop polling")
             print("📡 STATUS CHANGE: Frontend is still polling after session end - should stop now")
 
+    backend = normalize_robot_backend(recording_config.backend) if recording_config else ROBOT_BACKEND_HARDWARE
     status = {
         "recording_active": recording_active,
+        "backend": backend,
         "current_phase": current_phase,  # "preparing", "recording", "resetting", "completed"
         "session_ended": session_ended,  # New field to indicate session completion
         "available_controls": {
@@ -559,10 +642,17 @@ def handle_recording_status() -> dict[str, Any]:
         status["current_episode"] = current_episode
         status["total_episodes"] = recording_config.num_episodes
         status["saved_episodes"] = saved_episodes  # Track completed episodes
-        # Names of the cameras the user configured for this session. The frontend
-        # renders a live /camera-feed/{name} preview for exactly these — nothing
-        # else — so only configured cameras are ever shown.
-        status["cameras"] = list(recording_config.cameras.keys())
+        # Names of the cameras for this session. SimRobot exposes the scene's
+        # up/side/wrist cameras even though the request has no hardware camera
+        # configuration; hardware keeps the user's configured names.
+        if current_robot is not None:
+            names = list(current_robot.cameras.keys())
+            preferred = [name for name in ("up", "side", "wrist") if name in names]
+            status["cameras"] = preferred + sorted(set(names) - set(preferred))
+        elif backend == ROBOT_BACKEND_SIM:
+            status["cameras"] = ["up", "side", "wrist"]
+        else:
+            status["cameras"] = list(recording_config.cameras.keys())
 
         # Add session start time if available
         if recording_start_time:
@@ -617,9 +707,17 @@ def camera_feed_frames(cam_key: str, fps: float = 15.0):
             # Unknown/removed camera — nothing to stream.
             break
         try:
-            # read_latest() returns an RGB frame (OpenCVCamera default color
-            # mode); may raise if the camera hasn't produced a fresh frame yet.
-            frame = cam.read_latest()
+            if isinstance(cam, str):
+                # SimRobot maps camera names to observation keys. Reading its
+                # latest observation is passive and does not advance physics.
+                frame = robot.get_observation().get(cam_key)
+                if frame is None:
+                    time.sleep(interval)
+                    continue
+            else:
+                # Hardware read_latest() returns an RGB frame (OpenCVCamera
+                # default color mode) without consuming the recorder's read.
+                frame = cam.read_latest()
         except (TimeoutError, RuntimeError):
             time.sleep(interval)
             continue
@@ -1084,6 +1182,7 @@ def handle_upload_dataset(request: UploadRequest) -> dict[str, Any]:
             "total": total,
             "percent": percent,
             "dataset_repo_id": request.dataset_repo_id,
+            "hub_repo_id": hub_repo_id,
             "error": error,
             "completed": completed,
         })
@@ -1115,6 +1214,9 @@ def handle_upload_dataset(request: UploadRequest) -> dict[str, Any]:
         repair_local_dataset(request.dataset_repo_id)
 
         dataset_root = Path(HF_LEROBOT_HOME) / request.dataset_repo_id
+        # Local recordings can live under a non-Hub namespace (``local/...``);
+        # everything published goes to the resolved Hub repo instead.
+        hub_repo_id = request.target_repo_id or request.dataset_repo_id
         info_json_path = dataset_root / "meta" / "info.json"
 
         if not info_json_path.exists():
@@ -1132,7 +1234,7 @@ def handle_upload_dataset(request: UploadRequest) -> dict[str, Any]:
         update_progress("Creating repository...", percent=10)
         hub_api = HfApi()
         hub_api.create_repo(
-            repo_id=request.dataset_repo_id,
+            repo_id=hub_repo_id,
             private=request.private,
             repo_type="dataset",
             exist_ok=True,
@@ -1148,7 +1250,7 @@ def handle_upload_dataset(request: UploadRequest) -> dict[str, Any]:
 
         update_progress("Uploading metadata...", current=len(meta_files), total=total_files, percent=20)
         hub_api.upload_folder(
-            repo_id=request.dataset_repo_id,
+            repo_id=hub_repo_id,
             folder_path=str(root_path),
             repo_type="dataset",
             allow_patterns=["meta/*"],
@@ -1157,7 +1259,7 @@ def handle_upload_dataset(request: UploadRequest) -> dict[str, Any]:
 
         update_progress("Uploading data files...", current=len(meta_files), total=total_files, percent=30)
         hub_api.upload_folder(
-            repo_id=request.dataset_repo_id,
+            repo_id=hub_repo_id,
             folder_path=str(root_path),
             repo_type="dataset",
             allow_patterns=["data/*"],
@@ -1183,9 +1285,9 @@ def handle_upload_dataset(request: UploadRequest) -> dict[str, Any]:
                     percent=55 + int(34 * completed / total),
                 )
 
-            _push_videos_one_by_one(hub_api, request.dataset_repo_id, root_path, video_files, _video_progress)
+            _push_videos_one_by_one(hub_api, hub_repo_id, root_path, video_files, _video_progress)
 
-        stale = _prune_stale_hub_files(hub_api, request.dataset_repo_id, root_path)
+        stale = _prune_stale_hub_files(hub_api, hub_repo_id, root_path)
         if stale:
             logger.info("Pruned %d stale Hub files: %s", len(stale), ", ".join(stale[:8]))
             update_progress("Pruned stale remote files", current=data_progress, total=total_files, percent=55)
@@ -1219,7 +1321,7 @@ This dataset was created using [LeRobot](https://github.com/huggingface/lerobot)
 {dataset_structure}
 """
         card = DatasetCard(card_content)
-        card.push_to_hub(repo_id=request.dataset_repo_id, repo_type="dataset")
+        card.push_to_hub(repo_id=hub_repo_id, repo_type="dataset")
 
         update_progress("Tagging version...", current=total_files, total=total_files, percent=95)
         from lerobot.datasets.lerobot_dataset import CODEBASE_VERSION
@@ -1227,10 +1329,10 @@ This dataset was created using [LeRobot](https://github.com/huggingface/lerobot)
         from huggingface_hub.errors import RevisionNotFoundError
 
         with contextlib.suppress(RevisionNotFoundError):
-            hub_api.delete_tag(request.dataset_repo_id, tag=CODEBASE_VERSION, repo_type="dataset")
-        hub_api.create_tag(request.dataset_repo_id, tag=CODEBASE_VERSION, revision=None, repo_type="dataset")
+            hub_api.delete_tag(hub_repo_id, tag=CODEBASE_VERSION, repo_type="dataset")
+        hub_api.create_tag(hub_repo_id, tag=CODEBASE_VERSION, revision=None, repo_type="dataset")
 
-        logger.info(f"Dataset {request.dataset_repo_id} uploaded successfully to HuggingFace Hub")
+        logger.info(f"Dataset {request.dataset_repo_id} uploaded to HuggingFace Hub as {hub_repo_id}")
         
         # Create marker file to remember this dataset has been uploaded
         uploaded_marker = dataset_root / ".uploaded_to_hub"
@@ -1245,8 +1347,8 @@ This dataset was created using [LeRobot](https://github.com/huggingface/lerobot)
 
         return {
             "success": True,
-            "message": f"Dataset {request.dataset_repo_id} uploaded successfully to HuggingFace Hub",
-            "dataset_url": f"https://huggingface.co/datasets/{request.dataset_repo_id}",
+            "message": f"Dataset {request.dataset_repo_id} uploaded to HuggingFace Hub as {hub_repo_id}",
+            "dataset_url": f"https://huggingface.co/datasets/{hub_repo_id}",
             "num_episodes": num_episodes,
         }
 
@@ -1273,6 +1375,58 @@ This dataset was created using [LeRobot](https://github.com/huggingface/lerobot)
             }
         return {"success": False, "message": f"Failed to upload dataset: {str(e)}"}
 
+
+
+
+def ensure_dataset_on_hub(dataset_repo_id: str) -> str:
+    """Return a Hub dataset id a cloud runner can download.
+
+    HF Jobs and SSH runners pull datasets from the Hugging Face Hub, so a local
+    simulation recording must be published first. ``local/<name>`` recordings
+    are pushed privately to ``<hf_user>/<name>``; a copy that is already newer
+    than the local metadata is reused. Other local ids must already exist on
+    the Hub — they cannot be created under someone else's namespace.
+    """
+    from huggingface_hub import HfApi
+
+    from .utils.hf_auth import cached_whoami
+
+    root = Path(HF_LEROBOT_HOME) / dataset_repo_id
+    if not (root / "meta" / "info.json").is_file():
+        return dataset_repo_id
+
+    target = dataset_repo_id
+    if dataset_repo_id.startswith("local/"):
+        user = (cached_whoami() or {}).get("name")
+        if not user:
+            raise ValueError(
+                "云端训练需要先把仿真数据集推送到 Hugging Face，请先在页面登录 HF 账号。"
+            )
+        target = f"{user}/{dataset_repo_id.split('/', 1)[1]}"
+
+    api = HfApi()
+    try:
+        info = api.dataset_info(target)
+        last = info.lastModified
+        local_mtime = max(
+            file.stat().st_mtime for file in (root / "meta").rglob("*") if file.is_file()
+        )
+        if last is not None and last.timestamp() >= local_mtime - 5:
+            return target
+    except Exception:
+        pass
+
+    if target == dataset_repo_id and not dataset_repo_id.startswith("local/"):
+        raise ValueError(
+            f"数据集 {dataset_repo_id} 不在 Hub 上，云端 runner 无法下载；请先在 Upload 页上传。"
+        )
+
+    result = handle_upload_dataset(
+        UploadRequest(dataset_repo_id=dataset_repo_id, target_repo_id=target, private=True)
+    )
+    if not result.get("success"):
+        raise ValueError(result.get("message") or f"上传数据集 {dataset_repo_id} 到 Hub 失败")
+    return target
 
 def get_upload_progress() -> dict[str, Any]:
     """Return current upload progress."""
@@ -1508,6 +1662,9 @@ def _harden_camera_reads(robot) -> None:
     from .network_camera import NetworkCamera
 
     for name, cam in getattr(robot, "cameras", {}).items():
+        if isinstance(cam, str):
+            logger.info("SIM CAMERA READ: %s is served by SimRobot observations", name)
+            continue
         if isinstance(cam, NetworkCamera):
             logger.info(f"🌐 CAMERA READ: {name} is a stream source — using its own reconnect guard")
             continue
@@ -1563,18 +1720,34 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
     global current_phase, phase_start_time, current_episode, saved_episodes, current_robot
 
     robot = make_robot_from_config(cfg.robot)
+    sim_mode = getattr(cfg.robot, "type", None) == "sim"
 
-    # Keyboard EE sends Cartesian deltas; route them through the FK/IK pipeline
-    # so the rest of the loop still sees joint targets.
-    keyboard_ee_mode = cfg.teleop is not None and cfg.teleop.type == TELEOP_MODE_KEYBOARD_EE
-    if keyboard_ee_mode:
+    # Keyboard modes need their own adapter to turn key presses into joint targets.
+    keyboard_mode = cfg.teleop is not None and cfg.teleop.type in (
+        TELEOP_MODE_KEYBOARD_EE,
+        TELEOP_MODE_KEYBOARD_JOINT,
+        TELEOP_MODE_SIM_EXPERT,
+    )
+    if cfg.teleop is not None and cfg.teleop.type == TELEOP_MODE_KEYBOARD_JOINT:
+        teleop = make_keyboard_joint_teleop()
+    elif cfg.teleop is not None and cfg.teleop.type == TELEOP_MODE_KEYBOARD_EE:
         teleop = make_keyboard_ee_teleop()
+    elif cfg.teleop is not None and cfg.teleop.type == TELEOP_MODE_SIM_EXPERT:
+        from .sim_expert_teleop import make_sim_expert_teleop
+
+        teleop = make_sim_expert_teleop(robot)
     else:
         teleop = make_teleoperator_from_config(cfg.teleop) if cfg.teleop is not None else None
 
     teleop_action_processor, robot_action_processor, robot_observation_processor = make_default_processors()
-    if keyboard_ee_mode:
+    if cfg.teleop is not None and cfg.teleop.type == TELEOP_MODE_KEYBOARD_EE:
         teleop_action_processor = build_keyboard_ee_pipeline(robot)
+    elif cfg.teleop is not None and cfg.teleop.type == TELEOP_MODE_KEYBOARD_JOINT:
+        teleop_action_processor = build_keyboard_joint_pipeline(robot)
+    elif cfg.teleop is not None and cfg.teleop.type == TELEOP_MODE_SIM_EXPERT:
+        from .sim_expert_teleop import build_sim_expert_pipeline
+
+        teleop_action_processor = build_sim_expert_pipeline(robot)
 
     action_features = hw_to_dataset_features(robot.action_features, "action", cfg.dataset.video)
     obs_features = hw_to_dataset_features(robot.observation_features, "observation", cfg.dataset.video)
@@ -1670,7 +1843,7 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
             cfg.dataset.repo_id,
             cfg.dataset.fps,
             root=cfg.dataset.root,
-            robot_type=robot.name,
+            robot_type=getattr(robot, "robot_type", robot.name),
             features=dataset_features,
             use_videos=cfg.dataset.video,
             image_writer_processes=cfg.dataset.num_image_writer_processes,
@@ -1683,20 +1856,19 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
             encoder_threads=cfg.dataset.encoder_threads,
         )
 
-    # Bring the devices up in the same order as teleoperation: buses, then
-    # calibration, then cameras and motor configuration.
-    #
-    # `robot.connect()` can't be used here. It prompts on stdin when the motors
-    # disagree with the calibration file (EOFError under the server), and it
-    # ends with configure(), which leaves torque enabled — writing the
-    # calibration registers afterwards corrupts the bus a few seconds into the
-    # recording loop.
+    # Hardware keeps the established bus -> calibration -> cameras -> configure
+    # order. `robot.connect()` cannot be used there: it prompts on stdin when
+    # motors disagree with calibration and configures before the calibration
+    # registers are written. SimRobot instead uses its generic connect(), which
+    # resets the episode without serial devices or motor calibration.
     # Start with episode 1 - but track it properly
     # When resuming, offset the counters so the UI shows the real episode numbers
     # and the loop records exactly the remaining episodes the user asked for.
     existing_episodes = dataset.num_episodes if cfg.resume else 0
     current_episode = existing_episodes + 1
     saved_episodes = existing_episodes
+    # Attempts the scripted expert needed; failed grasps are discarded unsaved.
+    sim_attempts = 0
 
     # Setup runs inside the same try as the recording loop: a failure partway
     # through it still leaves buses and cameras open, and the teardown below is
@@ -1704,9 +1876,14 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
     session_aborted = False
     try:
         try:
-            logger.info("🔧 ROBOT CONNECTION: Attempting to connect robot...")
-            robot.bus.connect()
-            logger.info("✅ ROBOT CONNECTION: Robot bus connected successfully")
+            logger.info("🔧 ROBOT CONNECTION: Attempting to connect %s backend...", cfg.robot.type)
+            if sim_mode:
+                # SimRobot.connect() creates/reset the episode in this same
+                # worker thread, keeping MuJoCo's render context thread-affine.
+                robot.connect()
+            else:
+                robot.bus.connect()
+            logger.info("✅ ROBOT CONNECTION: Robot connected successfully")
         except Exception as e:
             logger.error(f"❌ ROBOT CONNECTION: Failed to connect robot: {e}")
             raise
@@ -1714,7 +1891,7 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
         if teleop is not None:
             try:
                 logger.info("🔧 TELEOP CONNECTION: Attempting to connect teleoperator...")
-                if keyboard_ee_mode:
+                if keyboard_mode:
                     teleop.connect()
                     if not teleop.is_connected:
                         raise RuntimeError(
@@ -1729,37 +1906,40 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
                 raise
 
         # Torque is still disabled at this point, which is what writing the
-        # calibration registers requires.
-        logger.info("Writing calibration to motors...")
-        robot.bus.write_calibration(robot.calibration)
-        if teleop is not None and not keyboard_ee_mode:
-            teleop.bus.write_calibration(teleop.calibration)
+        # calibration registers requires. SimRobot has neither buses nor motor
+        # calibration registers.
+        if not sim_mode:
+            logger.info("Writing calibration to motors...")
+            robot.bus.write_calibration(robot.calibration)
+            if teleop is not None and not keyboard_mode:
+                teleop.bus.write_calibration(teleop.calibration)
 
-        try:
-            logger.info("🔧 CAMERA CONNECTION: Connecting cameras...")
-            for cam_name, cam in robot.cameras.items():
-                max_retries = 3
-                for attempt in range(1, max_retries + 1):
-                    try:
-                        cam.connect()
-                        break
-                    except (ConnectionError, OSError) as e:
-                        if attempt < max_retries:
-                            logger.warning(
-                                f"⚠️ CAMERA CONNECTION: {cam_name} failed (attempt {attempt}/{max_retries}): {e}. "
-                                f"Retrying in 1s..."
-                            )
-                            time.sleep(1.0)
-                        else:
-                            raise
-            logger.info("✅ CAMERA CONNECTION: Cameras connected successfully")
+        if not sim_mode:
+            try:
+                logger.info("🔧 CAMERA CONNECTION: Connecting cameras...")
+                for cam_name, cam in robot.cameras.items():
+                    max_retries = 3
+                    for attempt in range(1, max_retries + 1):
+                        try:
+                            cam.connect()
+                            break
+                        except (ConnectionError, OSError) as e:
+                            if attempt < max_retries:
+                                logger.warning(
+                                    f"⚠️ CAMERA CONNECTION: {cam_name} failed (attempt {attempt}/{max_retries}): {e}. "
+                                    f"Retrying in 1s..."
+                                )
+                                time.sleep(1.0)
+                            else:
+                                raise
+                logger.info("✅ CAMERA CONNECTION: Cameras connected successfully")
 
-            # Apply v4l2-ctl settings after camera connection
-            import cv2
-            from .v4l2 import apply_camera_controls
-            for cam_name, cam in robot.cameras.items():
-                if hasattr(cam, 'index_or_path') and hasattr(cam, 'backend'):
-                    if cam.backend == cv2.CAP_V4L2:
+                # Apply v4l2-ctl settings after camera connection.
+                import cv2
+
+                from .v4l2 import apply_camera_controls
+                for cam_name, cam in robot.cameras.items():
+                    if hasattr(cam, "index_or_path") and hasattr(cam, "backend") and cam.backend == cv2.CAP_V4L2:
                         device_path = None
                         if isinstance(cam.index_or_path, str) and cam.index_or_path.startswith("/dev/video"):
                             device_path = cam.index_or_path
@@ -1767,10 +1947,10 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
                             device_path = f"/dev/video{cam.index_or_path}"
                         if device_path:
                             apply_camera_controls(device_path, cam_name)
-        except Exception as e:
-            logger.error(f"❌ CAMERA CONNECTION: Failed to connect cameras: {e}")
-            logger.error("💡 Make sure frontend camera streams are released before recording")
-            raise
+            except Exception as e:
+                logger.error(f"❌ CAMERA CONNECTION: Failed to connect cameras: {e}")
+                logger.error("💡 Make sure frontend camera streams are released before recording")
+                raise
 
         logger.info("Configuring motors...")
         _harden_camera_reads(robot)
@@ -1889,6 +2069,12 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
                     )
                     break
 
+                if sim_mode:
+                    robot.start_episode()
+                    reset_processor = getattr(teleop_action_processor, "reset", None)
+                    if callable(reset_processor):
+                        reset_processor()
+                    logger.info("SimRobot scene reset before re-recording")
                 # Don't increment current_episode or saved_episodes - we're re-recording the same episode
                 continue
 
@@ -1914,6 +2100,38 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
                 if web_events["stop_recording"]:
                     break
                 continue
+
+            # The scripted expert is unattended: keep only the episodes that
+            # really lifted the ball, so the dataset contains no failed demos.
+            if sim_mode and cfg.teleop is not None and cfg.teleop.type == TELEOP_MODE_SIM_EXPERT:
+                latest = getattr(robot, "latest", None)
+                lifted = latest is not None and any(bool(flag) for flag in latest.terminated)
+                if not lifted:
+                    sim_attempts += 1
+                    envs = getattr(getattr(robot, "_env", None), "_envs", None) or []
+                    steps = int(getattr(envs[0], "_steps", -1)) if envs else -1
+                    phase_name = getattr(getattr(teleop, "_expert", None), "phase", "?")
+                    logger.info(
+                        "Sim expert episode %d did not lift the ball — discarded "
+                        "(attempt %d, %d env steps, phase %s)",
+                        current_episode,
+                        sim_attempts,
+                        steps,
+                        phase_name,
+                    )
+                    print(
+                        f"⚠️ STATUS CHANGE: Episode {current_episode} missed the grasp — re-recording"
+                    )
+                    dataset.clear_episode_buffer()
+                    if web_events["stop_recording"] or sim_attempts > 4 * cfg.dataset.num_episodes:
+                        break
+                    robot.start_episode()
+                    reset_processor = getattr(teleop_action_processor, "reset", None)
+                    if callable(reset_processor):
+                        reset_processor()
+                    if callable(getattr(teleop, "reset", None)):
+                        teleop.reset()
+                    continue
 
             # Save episode immediately after recording phase (matches expected flow)
             logger.info(f"💾 Saving episode {current_episode}...")
@@ -2019,6 +2237,12 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
                     logger.info("🛑 STOP RECORDING requested during reset phase - ending session")
                     print("🛑 STATUS CHANGE: Stop recording requested during reset - ending session")
                     break
+                if sim_mode:
+                    robot.start_episode()
+                    reset_processor = getattr(teleop_action_processor, "reset", None)
+                    if callable(reset_processor):
+                        reset_processor()
+                    logger.info("SimRobot scene reset before the next episode")
 
         # Recording completed — but don't set current_phase to "completed" yet.
         # The caller (handle_start_recording) needs to populate last_recording_info

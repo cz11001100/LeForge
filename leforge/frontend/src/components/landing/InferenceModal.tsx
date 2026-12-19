@@ -19,7 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { AlertTriangle, CheckCircle, ChevronsUpDown, Loader2, Play, VideoOff } from "lucide-react";
+import { AlertTriangle, CheckCircle, ChevronsUpDown, FlaskConical, Loader2, Play, VideoOff } from "lucide-react";
 import { RobotRecord } from "@/hooks/useRobots";
 import { useApi } from "@/contexts/ApiContext";
 import { useToast } from "@/hooks/use-toast";
@@ -142,6 +142,8 @@ const InferenceModal: React.FC<Props> = ({
   // Data collection during rollout. 'base' just runs the policy; the other
   // modes are lerobot rollout strategies that write episodes as it drives.
   const [captureMode, setCaptureMode] = useState<CaptureMode>("base");
+  const [backend, setBackend] = useState<"hardware" | "sim">("hardware");
+  const [simTarget, setSimTarget] = useState<"grasp the red ball" | "grasp the blue ball">("grasp the red ball");
   const [lastRealWorld, setLastRealWorld] = useState<RolloutRealWorld | null>(null);
   const [datasetName, setDatasetName] = useState("");
   const [maxCorrection, setMaxCorrection] = useState(30);
@@ -181,6 +183,13 @@ const InferenceModal: React.FC<Props> = ({
   const networkCameras = (robot?.cameras ?? []).filter(
     (c) => c.type === "network" || !!c.url,
   );
+
+  useEffect(() => {
+    if (backend !== "sim") return;
+    setCaptureMode("base");
+    setBonEnabled(false);
+    setTask(simTarget);
+  }, [backend, simTarget]);
 
   // Re-seed the active job when the incoming jobId changes (a fresh selection).
   useEffect(() => {
@@ -350,13 +359,13 @@ const InferenceModal: React.FC<Props> = ({
           : expectedCameraNames[0],
     );
   }, [policyConfig]);
-  const allCamerasBound = expectedCameraNames.every(
-    (name) => cameraBindings[name] != null,
-  );
+  const simCameraNames = ["up", "side", "wrist"];
+  const allCamerasBound = backend === "sim"
+    ? expectedCameraNames.every((name) => simCameraNames.includes(name))
+    : expectedCameraNames.every((name) => cameraBindings[name] != null);
 
   const canStart =
-    !!robot &&
-    robot.is_clean &&
+    (backend === "sim" || (!!robot && robot.is_clean)) &&
     selectedRef != null &&
     !!policyConfig &&
     allCamerasBound &&
@@ -364,7 +373,7 @@ const InferenceModal: React.FC<Props> = ({
     !submitting;
 
   const handleStart = async () => {
-    if (!robot || selectedRef == null || !policyConfig) return;
+    if ((backend === "hardware" && !robot) || selectedRef == null || !policyConfig) return;
     // Setting submitting=true makes every CameraPreview drop its
     // browser stream — required so the rollout subprocess can open the
     // same camera index via OpenCV without colliding on the device.
@@ -375,6 +384,7 @@ const InferenceModal: React.FC<Props> = ({
       exposure?: number; gain?: number;
     }> = {};
     for (const [name, dims] of Object.entries(policyConfig.image_features)) {
+      if (backend === "sim") continue;
       const binding = cameraBindings[name];
       if (binding == null) continue;
       if (typeof binding === "string") {
@@ -410,10 +420,12 @@ const InferenceModal: React.FC<Props> = ({
     }
     try {
       await startInference(baseUrl, fetchWithHeaders, {
-        follower_port: robot.follower_port,
-        follower_config: robot.follower_config,
+        backend,
+        follower_port: backend === "sim" ? "" : robot?.follower_port ?? "",
+        follower_config: backend === "sim" ? "" : robot?.follower_config ?? "",
+        sim_task: backend === "sim" ? simTarget : "",
         policy_ref: selectedRef,
-        task,
+        task: backend === "sim" ? simTarget : task,
         cameras: cameraDict,
         duration_s: durationS,
         n_runs: nRuns,
@@ -504,7 +516,35 @@ const InferenceModal: React.FC<Props> = ({
             <h3 className="text-lg font-semibold text-slate-900 border-b border-sky-300 pb-2">
               机器人配置 Robot Configuration
             </h3>
-            {!robot ? (
+            <Select value={backend} onValueChange={(value) => setBackend(value as "hardware" | "sim")}>
+              <SelectTrigger className="bg-sky-50 border-sky-300 text-slate-900">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="bg-sky-100 border-sky-300 text-slate-900">
+                <SelectItem value="hardware">Hardware · SO101Follower</SelectItem>
+                <SelectItem value="sim">Simulation · SimRobot</SelectItem>
+              </SelectContent>
+            </Select>
+            {backend === "sim" ? (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 text-sm">
+                  <FlaskConical className="w-4 h-4 text-green-700" />
+                  <span className="text-slate-800">Running on <strong>SO-101 MuJoCo SimRobot</strong></span>
+                </div>
+                <div className="space-y-2">
+                  <Label className="text-sm font-medium text-slate-700">Simulation target</Label>
+                  <Select value={simTarget} onValueChange={(value) => setSimTarget(value as typeof simTarget)}>
+                    <SelectTrigger className="bg-sky-50 border-sky-300 text-slate-900">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="bg-sky-100 border-sky-300 text-slate-900">
+                      <SelectItem value="grasp the red ball">Grasp red ball</SelectItem>
+                      <SelectItem value="grasp the blue ball">Grasp blue ball</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            ) : !robot ? (
               <Alert className="bg-amber-100 border-amber-300 text-amber-700">
                 <AlertTriangle className="h-4 w-4" />
                 <AlertDescription>
@@ -585,6 +625,7 @@ const InferenceModal: React.FC<Props> = ({
               <Label className="text-sm font-medium text-slate-700">模式</Label>
               <Select
                 value={presetOf(captureMode, recordAutonomous)}
+                disabled={backend === "sim"}
                 onValueChange={(v) => {
                   const preset = CAPTURE_PRESETS.find((p) => p.value === v);
                   if (!preset) return;
@@ -688,7 +729,11 @@ const InferenceModal: React.FC<Props> = ({
                     Couldn't load policy config: {policyConfigError}
                   </AlertDescription>
                 </Alert>
-              ) : !policyConfig ? null : expectedCameraNames.length === 0 ? (
+              ) : !policyConfig ? null : backend === "sim" ? (
+                <p className="text-xs text-slate-600">
+                  SimRobot provides <strong>up</strong>, <strong>side</strong>, and <strong>wrist</strong> from the MuJoCo scene. The checkpoint must use these camera names.
+                </p>
+              ) : expectedCameraNames.length === 0 ? (
                 <p className="text-xs text-slate-600">
                   This policy doesn't use cameras.
                 </p>
@@ -944,6 +989,7 @@ const InferenceModal: React.FC<Props> = ({
               </div>
               <Switch
                 checked={bonEnabled}
+                disabled={backend === "sim"}
                 onCheckedChange={(v) => {
                   setBonEnabled(v);
                   if (v) {

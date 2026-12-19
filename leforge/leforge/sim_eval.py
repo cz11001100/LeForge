@@ -37,35 +37,17 @@ import tempfile
 import time
 from pathlib import Path
 
+from .sim_runtime import (
+    DEFAULT_ENV_HUB,
+    builtin_scene_dir,
+    envhub_cli_args,
+    ordered_tabletop_cameras,
+    resolve_env_path,
+)
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_ENV_HUB = "lerobot/so101-tabletop-mujoco"
-
 _IS_WINDOWS = os.name == "nt"
-
-# Values meaning "use the scene vendored in this repo" instead of a Hub download.
-BUILTIN_ALIASES = {"", "builtin", "local", "内置"}
-
-
-def builtin_scene_dir() -> Path | None:
-    """The vendored tabletop scene, if this checkout (or ~/LeForge) carries it."""
-    for root in (Path(__file__).resolve().parents[2], Path.home() / "LeForge"):
-        scene = root / "sim" / "so101-tabletop-mujoco"
-        if (scene / "env.py").is_file() and (scene / "so101_tabletop.xml").is_file():
-            return scene
-    return None
-
-
-def resolve_env_path(value: str | None) -> str:
-    """Empty/builtin aliases -> the vendored scene; anything else passes through."""
-    value = (value or "").strip()
-    if value in BUILTIN_ALIASES:
-        scene = builtin_scene_dir()
-        if scene is not None:
-            return str(scene)
-        logger.warning("内置仿真场景缺失，回退 Hub 环境 %s", DEFAULT_ENV_HUB)
-        return DEFAULT_ENV_HUB
-    return value
 
 
 def available_environments() -> list[dict]:
@@ -218,14 +200,8 @@ def _append_action_replay_flags(
     return steps, ""
 
 
-# The tabletop MJCF scene names its cameras top/front/wrist_cam; checkpoints
-# recorded on the real rig use up/side/wrist. Map checkpoint names onto the
-# scene so the env renders exactly the views the policy was trained on.
-_TABLETOP_SCENE_CAMERAS = {"top", "front", "wrist_cam"}
-_TABLETOP_CAMERA_ALIASES = {"up": "top", "side": "front", "wrist": "wrist_cam"}
-
-
 def _make_env_kwargs(checkpoint_path: str, env_hub_path: str) -> dict:
+    """Map checkpoint camera names through the shared tabletop scene contract."""
     if "so101-tabletop-mujoco" not in env_hub_path:
         return {}
     config_path = Path(checkpoint_path) / "config.json"
@@ -235,24 +211,13 @@ def _make_env_kwargs(checkpoint_path: str, env_hub_path: str) -> dict:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
-    cameras = {}
-    for key in (config.get("input_features") or {}):
-        if not key.startswith("observation.images."):
-            continue
-        name = key.removeprefix("observation.images.")
-        target = _TABLETOP_CAMERA_ALIASES.get(name, name)
-        if target not in _TABLETOP_SCENE_CAMERAS:
-            raise ValueError(
-                f"仿真场景没有相机 {name}（可用: top/front/wrist_cam），请换用匹配的环境仓库"
-            )
-        cameras[name] = target
-    # Camera order is part of the observation contract for this scene. The
-    # checkpoint JSON may list side/up/wrist, while SO101Env and the policy
-    # expect up/side/wrist; preserving JSON order silently swaps image inputs.
-    ordered = {name: cameras[name] for name in ("up", "side", "wrist") if name in cameras}
-    for name in sorted(set(cameras) - set(ordered)):
-        ordered[name] = cameras[name]
-    return {"cameras": ordered} if ordered else {}
+    names = [
+        key.removeprefix("observation.images.")
+        for key in (config.get("input_features") or {})
+        if key.startswith("observation.images.")
+    ]
+    cameras = ordered_tabletop_cameras(names)
+    return {"cameras": cameras} if cameras else {}
 
 
 def _ball_centers_px(rgb) -> dict:
@@ -591,7 +556,7 @@ def run_sim_eval(
     variants: str = "none",
     job_dir: str | Path | None = None,
 ) -> dict:
-    """Run lerobot-eval once; results and videos land under ``run_dir``.
+    """Run closed-loop SimRobot evaluation; results and videos land under ``run_dir``.
 
     ``run_dir`` is ``<job_dir>/sim_eval/<timestamp>`` so video paths can be
     served relative to the job directory, like the offline evaluator's charts.
@@ -660,75 +625,90 @@ def run_sim_eval(
             "run_dir": run_dir.relative_to(job_dir).as_posix(),
         }
 
-    # The recording buffer is per (env, episode) and lives in RAM until the
-    # episode ends, so a large batch × long episode × multi-camera run gets
-    # OOM-killed mid-rollout (exit -9) instead of finishing.
     steps = int(max_episode_steps or 400)
     buffer_gb, n_cams = _recording_footprint(checkpoint_path, steps)
-    # The rollout holds one frame set per env; flushing an episode to video keeps
-    # those frames resident while the encoder works on a second copy, so the
-    # peak is about twice the buffer (measured: batch 4 × 600 steps × 3 cams hit
-    # 12 GB at encode time and was OOM-killed after finishing all 600 steps).
     peak_gb = buffer_gb * 2
-    safe_batch = _safe_batch_size(batch_size, peak_gb)
+    is_tabletop = "so101-tabletop-mujoco" in env_hub_path
     notes = ""
-    if safe_batch < batch_size:
-        notes = (
-            f"batch_size {batch_size}→{safe_batch}：每集 {steps} 步 × {n_cams} 路相机，"
-            f"录制缓冲 {buffer_gb:.1f} GB/路、编码峰值约 {peak_gb:.1f} GB/路，"
-            "本机可用内存不够"
-        )
-        logger.warning(notes)
-        batch_size = safe_batch
-
-    cmd = [
-        sys.executable,
-        "-m",
-        "lerobot.scripts.lerobot_eval",
-        f"--policy.path={checkpoint_path}",
-        "--env.type=envhub",
-        f"--env.hub_path={env_hub_path}",
-        "--trust_remote_code=true",
-        f"--eval.n_episodes={n_episodes}",
-        f"--eval.batch_size={batch_size}",
-        # Sync vector env: the async workers cannot render per camera, which
-        # the multi-view eval videos need. MuJoCo stepping is cheap; policy
-        # inference stays batched on GPU, so little is lost.
-        "--eval.use_async_envs=false",
-        f"--output_dir={run_dir}",
-        f"--seed={seed}",
-        # Record every step's actions + camera frames so the post-run diagnosis
-        # can check whether the arm actually reacts to the ball layout.
-        "--eval.recording=true",
-    ]
-    if max_episode_steps:
-        cmd.append(f"--eval.max_episode_steps={max_episode_steps}")
-    action_steps, action_notes = _append_action_replay_flags(
-        cmd, checkpoint_path, replan_steps, temporal_ensemble
-    )
-    if action_notes:
-        notes = f"{notes}；{action_notes}" if notes else action_notes
-        logger.warning("temporal_ensemble requested but unsupported: %s", checkpoint_path)
     env_kwargs = _make_env_kwargs(checkpoint_path, env_hub_path)
-    if max_episode_steps and "so101-tabletop-mujoco" in env_hub_path:
-        # Let the env itself truncate at the cap: the recorder only flushes an
-        # episode on env terminated/truncated, so an eval-side cap alone would
-        # leave the recorded actions unwritten.
+    if max_episode_steps and is_tabletop:
         env_kwargs["episode_length"] = int(max_episode_steps)
-    if action_smooth > 0 and "so101-tabletop-mujoco" in env_hub_path:
+    if action_smooth > 0 and is_tabletop:
         env_kwargs["action_smooth"] = float(action_smooth)
     if grasp_assist:
-        if "so101-tabletop-mujoco" in env_hub_path:
+        if is_tabletop:
             env_kwargs["grasp_assist"] = True
         else:
             message = "该环境未实现抓取辅助，本次按纯策略评测执行"
-            notes = f"{notes}；{message}" if notes else message
+            notes = message
             logger.warning("grasp_assist requested but unsupported: %s", env_hub_path)
             grasp_assist = False
     if env_extra:
         env_kwargs.update(env_extra)
-    if env_kwargs:
-        cmd.append(f"--env.make_env_kwargs={json.dumps(env_kwargs)}")
+
+    policy_flags: list[str] = []
+    action_steps, action_notes = _append_action_replay_flags(
+        policy_flags, checkpoint_path, replan_steps, temporal_ensemble
+    )
+    if action_notes:
+        notes = f"{notes}；{action_notes}" if notes else action_notes
+        logger.warning("temporal_ensemble requested but unsupported: %s", checkpoint_path)
+
+    if is_tabletop:
+        # SimRobot is sequential: one policy, one scene, one episode at a time.
+        # This is the same Robot runtime used by teleop/record/inference/replay.
+        if batch_size != 1:
+            sequential_note = f"batch_size {batch_size}→1：SimRobot 统一运行时按集顺序评测"
+            notes = f"{notes}；{sequential_note}" if notes else sequential_note
+        cmd = [
+            sys.executable,
+            "-m",
+            "leforge.sim_eval_runtime",
+            f"--policy-path={checkpoint_path}",
+            f"--run-dir={run_dir}",
+            f"--env-hub-path={env_hub_path}",
+            f"--n-episodes={n_episodes}",
+            f"--seed={seed}",
+            f"--max-episode-steps={steps}",
+            f"--replan-steps={action_steps}",
+            f"--action-smooth={action_smooth}",
+            f"--env-extra={json.dumps(env_kwargs)}",
+        ]
+        if env_kwargs.get("instruction"):
+            cmd.append(f"--task={env_kwargs['instruction']}")
+        if temporal_ensemble is not None and not action_notes:
+            cmd.append(f"--temporal-ensemble={temporal_ensemble}")
+        if grasp_assist:
+            cmd.append("--grasp-assist")
+    else:
+        # Non-SO101 EnvHubs keep LeRobot's vectorized evaluator.
+        safe_batch = _safe_batch_size(batch_size, peak_gb)
+        if safe_batch < batch_size:
+            notes = (
+                f"batch_size {batch_size}→{safe_batch}：每集 {steps} 步 × {n_cams} 路相机，"
+                f"录制缓冲 {buffer_gb:.1f} GB/路，本机可用内存不够"
+            )
+            logger.warning(notes)
+        cmd = [
+            sys.executable,
+            "-m",
+            "lerobot.scripts.lerobot_eval",
+            f"--policy.path={checkpoint_path}",
+            f"--eval.n_episodes={n_episodes}",
+            f"--eval.batch_size={safe_batch}",
+            "--eval.use_async_envs=false",
+            f"--output_dir={run_dir}",
+            f"--seed={seed}",
+            "--eval.recording=true",
+            *policy_flags,
+            *envhub_cli_args(
+                prefix="--env",
+                hub_path=env_hub_path,
+                make_env_kwargs=env_kwargs,
+            ),
+        ]
+        if max_episode_steps:
+            cmd.append(f"--eval.max_episode_steps={max_episode_steps}")
 
     env = os.environ.copy()
     # EGL renders offscreen without an X display on Linux; Windows has no EGL,
@@ -879,13 +859,13 @@ def run_sim_eval(
         "success": False,
         "exit_code": exit_code,
         "error": (
-            f"lerobot-eval 被系统 OOM 杀掉（SIGKILL，退出码 {exit_code}）。"
+            f"仿真评测被系统 OOM 杀掉（SIGKILL，退出码 {exit_code}）。"
             f"batch_size={batch_size}、每集 {steps} 步 × {n_cams} 路相机，"
             f"录制缓冲 {buffer_gb * batch_size:.1f} GB（编码峰值约 {peak_gb * batch_size:.1f} GB），"
             "超出本机可用内存；"
             "降低 batch_size 或每集步数后重试"
             if exit_code in (-9, 137)
-            else f"lerobot-eval 退出码 {exit_code}"
+            else f"仿真评测退出码 {exit_code}"
         ),
         "log_tail": tail,
         "grasp_assist": grasp_assist,

@@ -1427,7 +1427,7 @@ def install_lerobot_remote_streaming(
             exit_code = -1
             torch_logs: list[str] = []
             for attempt in range(1, 3):
-                exit_code, out, err = _run_cmd(client, torch_cmd, timeout=1800, kill_pattern=f"{python} -m pip")
+                exit_code, out, err = _run_cmd(client, torch_cmd, timeout=7200, kill_pattern=f"{python} -m pip")
                 torch_logs = (out + err).strip().splitlines()[-10:]
                 if exit_code == 0:
                     break
@@ -1478,7 +1478,7 @@ def install_lerobot_remote_streaming(
             exit_code = -1
             lerobot_logs: list[str] = []
             for attempt in range(1, 3):
-                exit_code, out, err = _run_cmd(client, lerobot_cmd, timeout=1800, kill_pattern=f"{python} -m pip")
+                exit_code, out, err = _run_cmd(client, lerobot_cmd, timeout=7200, kill_pattern=f"{python} -m pip")
                 lerobot_logs = (out + err).strip().splitlines()[-10:]
                 if exit_code == 0:
                     break
@@ -1559,7 +1559,7 @@ def install_lerobot_remote_streaming(
         exit_code = -1
         deps_logs: list[str] = []
         for attempt in range(1, 3):
-            exit_code, out, err = _run_cmd(client, deps_cmd, timeout=900, kill_pattern=f"{python} -m pip")
+            exit_code, out, err = _run_cmd(client, deps_cmd, timeout=1800, kill_pattern=f"{python} -m pip")
             deps_logs = (out + err).strip().splitlines()[-5:]
             if exit_code == 0:
                 break
@@ -1797,13 +1797,16 @@ def install_leforge_remote_streaming(config_id: str, use_cn_mirror: bool = False
         sftp.close()
 
         args = " --cn" if use_cn_mirror else ""
+        # 国内镜像下 torch/cudnn 等大 wheel 常只有 0.6–1.8 MB/s，一次完整档安装
+        # 很容易超过一小时；60 分钟的硬上限会把已经下到一半的安装掐掉重来。
+        install_timeout = 10800
         _stdin, stdout, _stderr = client.exec_command(
-            f"bash /tmp/leforge-install-ssh-env.sh --full{args} 2>&1", timeout=3600
+            f"bash /tmp/leforge-install-ssh-env.sh --full{args} 2>&1", timeout=install_timeout
         )
         channel = stdout.channel
         channel.settimeout(30)
 
-        deadline = time.time() + 3600
+        deadline = time.time() + install_timeout
         logs: list[str] = []
         current = 0
         final_py: str | None = None
@@ -1811,7 +1814,7 @@ def install_leforge_remote_streaming(config_id: str, use_cn_mirror: bool = False
         buf = ""
         while True:
             if time.time() > deadline:
-                yield step_result(current or 0, "超时", "failed", logs[-10:], "安装超过 60 分钟，已放弃")
+                yield step_result(current or 0, "超时", "failed", logs[-10:], "安装超过 3 小时，已放弃")
                 return
             try:
                 chunk = channel.recv(4096)

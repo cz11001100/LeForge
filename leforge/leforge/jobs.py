@@ -749,6 +749,151 @@ def _list_ssh_checkpoints_status(record: JobRecord) -> list[JobCheckpoint] | Non
         client.close()
 
 
+# Progress of the most recent local-dataset upload to a pod, keyed by repo id.
+# The SSH runner reads datasets straight off the pod, so a `local/...` sim
+# recording has to be copied there; this is what the Jobs page polls while it
+# waits for training to start.
+_DATASET_UPLOAD: dict[str, dict] = {}
+_DATASET_UPLOAD_LOCK = threading.Lock()
+
+
+def dataset_upload_status() -> dict:
+    """Snapshot of the last dataset upload (for the Jobs page)."""
+    with _DATASET_UPLOAD_LOCK:
+        return {repo: dict(state) for repo, state in _DATASET_UPLOAD.items()}
+
+
+def _set_upload_state(repo_id: str, **fields) -> None:
+    with _DATASET_UPLOAD_LOCK:
+        state = _DATASET_UPLOAD.setdefault(repo_id, {})
+        state.update(fields)
+
+
+def upload_local_dataset_to_pod(repo_id: str, cfg) -> str:
+    """Copy a local recording to the pod over SFTP; return its remote directory.
+
+    Training on the pod otherwise needs the dataset on the Hugging Face Hub,
+    which a machine without Hub access (or without an account) cannot do. The
+    tree is self-contained — meta, parquet and videos — so the pod's lerobot
+    reads it with ``--dataset.root`` and never touches the Hub.
+    """
+    import paramiko
+
+    root = Path(os.environ.get("HF_LEROBOT_HOME", "~/.cache/huggingface/lerobot")).expanduser() / repo_id
+    if not (root / "meta" / "info.json").is_file():
+        raise FileNotFoundError(f"Local dataset {repo_id} is missing {root / 'meta' / 'info.json'}")
+
+    files: list[tuple[Path, str]] = []
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.name.endswith((".tmp", ".lock")):
+            files.append((path, path.relative_to(root).as_posix()))
+    total = sum(path.stat().st_size for path, _ in files)
+    stamp = max(path.stat().st_mtime for path, _ in files)
+
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    connect_kwargs: dict = {
+        "hostname": cfg.host,
+        "port": cfg.port,
+        "username": cfg.username,
+        "timeout": 20,
+    }
+    if cfg.key_path:
+        connect_kwargs["key_filename"] = os.path.expanduser(cfg.key_path)
+    elif cfg.password:
+        connect_kwargs["password"] = cfg.password
+    last_exc: Exception | None = None
+    for attempt in range(4):
+        try:
+            client.connect(**connect_kwargs)
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            with contextlib.suppress(Exception):
+                client.close()
+            client = paramiko.SSHClient()
+            client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+            logger.warning("dataset upload: SSH attempt %d failed: %s", attempt + 1, exc)
+            time.sleep(3 * (attempt + 1))
+    else:
+        _set_upload_state(repo_id, state="failed", error=str(last_exc))
+        raise RuntimeError(f"Cannot reach the pod to upload {repo_id}: {last_exc}") from last_exc
+
+    try:
+        sftp = client.open_sftp()
+        home = sftp.normalize(".")
+        base = cfg.remote_workdir or home
+        remote_dir = f"{base.rstrip('/')}/leforge_datasets/{repo_id.replace('/', '--')}"
+        marker = f"{remote_dir}/.leforge_upload_stamp"
+
+        # Skip the transfer when this exact copy already landed (a pod reused
+        # for a second training run on the same dataset).
+        try:
+            with sftp.open(marker, "r") as handle:
+                remote_stamp = float(handle.read().decode().strip() or 0)
+        except OSError:
+            remote_stamp = 0.0
+        if abs(remote_stamp - stamp) < 1.0:
+            _set_upload_state(
+                repo_id, state="done", remote_dir=remote_dir, total_bytes=total, transferred_bytes=total
+            )
+            logger.info("Dataset %s already on the pod at %s", repo_id, remote_dir)
+            return remote_dir
+
+        _set_upload_state(
+            repo_id,
+            state="uploading",
+            remote_dir=remote_dir,
+            total_bytes=total,
+            transferred_bytes=0,
+            current_file="",
+        )
+        logger.info("Uploading dataset %s (%d files, %.1f MB) to %s", repo_id, len(files), total / 1e6, remote_dir)
+
+        def ensure_remote_dir(remote_path: str) -> None:
+            parts = remote_path.strip("/").split("/")
+            current = "/" if remote_path.startswith("/") else ""
+            for part in parts:
+                current = f"{current}/{part}" if current else part
+                try:
+                    sftp.stat(current)
+                except OSError:
+                    sftp.mkdir(current)
+
+        ensure_remote_dir(remote_dir)
+        done = 0
+        for path, rel in files:
+            remote_path = f"{remote_dir}/{rel}"
+            parent = remote_path.rsplit("/", 1)[0]
+            ensure_remote_dir(parent)
+            try:
+                if sftp.stat(remote_path).st_size == path.stat().st_size:
+                    done += path.stat().st_size
+                    _set_upload_state(repo_id, transferred_bytes=done, current_file=rel)
+                    continue
+            except OSError:
+                pass
+            base_bytes = done
+
+            def on_bytes(sent: int, file_total: int, base_bytes: int = base_bytes) -> None:
+                _set_upload_state(repo_id, transferred_bytes=base_bytes + sent)
+
+            sftp.put(str(path), remote_path, callback=on_bytes)
+            done += path.stat().st_size
+            _set_upload_state(repo_id, transferred_bytes=done, current_file=rel)
+
+        with sftp.open(marker, "w") as handle:
+            handle.write(f"{stamp}\n")
+        _set_upload_state(repo_id, state="done", transferred_bytes=total, current_file="")
+        logger.info("Dataset %s uploaded to %s", repo_id, remote_dir)
+        return remote_dir
+    except Exception as exc:
+        _set_upload_state(repo_id, state="failed", error=str(exc))
+        raise
+    finally:
+        client.close()
+
+
 def _ssh_list_checkpoints_sftp(client, remote_ckpt_dir: str) -> list[JobCheckpoint]:
     """Scan a known checkpoints/ directory via SFTP."""
     sftp = client.open_sftp()
@@ -1184,11 +1329,40 @@ class JobRegistry:
             if _rabc_msg:
                 raise ValueError(_rabc_msg)
 
+        # Cloud runners (HF Jobs / SSH) pull datasets from the Hub. A local
+        # sim recording (local/...) is published privately to the user's
+        # namespace here, before the job record pins the dataset revision.
+        # An SSH pod can also read the recording directly: the tree is copied
+        # over SFTP and passed as --dataset.root, which needs no Hub at all.
         ssh_config = None
         if target.runner == "ssh":
             ssh_config = get_ssh_config(target.ssh_config_id)
             if ssh_config is None:
                 raise ValueError(f"SSH config {target.ssh_config_id!r} not found")
+
+        if target.runner in ("hf_cloud", "ssh"):
+            local_root = (
+                Path(os.environ.get("HF_LEROBOT_HOME", "~/.cache/huggingface/lerobot")).expanduser()
+                / config.dataset_repo_id
+            )
+            if (local_root / "meta" / "info.json").is_file() and not config.dataset_root:
+                if target.runner == "ssh":
+                    remote_dir = upload_local_dataset_to_pod(config.dataset_repo_id, ssh_config)
+                    config = config.model_copy(
+                        update={"dataset_root": remote_dir, "dataset_revision": None}
+                    )
+                else:
+                    from .record import ensure_dataset_on_hub
+
+                    hub_dataset = ensure_dataset_on_hub(config.dataset_repo_id)
+                    if hub_dataset != config.dataset_repo_id:
+                        config = config.model_copy(update={"dataset_repo_id": hub_dataset})
+            elif not config.dataset_root:
+                from .record import ensure_dataset_on_hub
+
+                hub_dataset = ensure_dataset_on_hub(config.dataset_repo_id)
+                if hub_dataset != config.dataset_repo_id:
+                    config = config.model_copy(update={"dataset_repo_id": hub_dataset})
 
         # Resolve resume_from_job_id: find the latest checkpoint of the
         # previous SSH job and set config_path + resume_output_dir so the

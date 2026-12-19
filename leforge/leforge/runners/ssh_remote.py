@@ -298,7 +298,12 @@ class SSHJobRunner:
             f"export ACCELERATE_MIXED_PRECISION={accelerate_mixed_precision(config.policy_type)} && {cmd_str}"
         )
 
-        if self._ssh_config.use_cn_mirror:
+        if config.dataset_root:
+            # The dataset was copied straight onto the pod; there is nothing to
+            # pull from the Hub and a prefetch of a `local/...` id would just
+            # stall for the mirror timeout.
+            pass
+        elif self._ssh_config.use_cn_mirror:
             if config.trackio_enable and config.trackio_space_id:
                 # Trackio talks to the real Hub API (space_info, bucket commits);
                 # the read-only mirror answers those routes with HTML, so the

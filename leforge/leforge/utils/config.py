@@ -135,6 +135,34 @@ def setup_calibration_files(leader_config: str, follower_config: str):
     return leader_config_name, follower_config_name
 
 
+def setup_leader_calibration_file(leader_config: str):
+    """Resolve a leader calibration file without requiring a follower config.
+
+    Simulation teleoperation can use a physical leader while the follower is a
+    ``SimRobot``, so leader-only setup must not depend on follower calibration.
+    """
+    leader_config_name = os.path.splitext(leader_config)[0]
+    leader_config_full_path = os.path.join(LEADER_CONFIG_PATH, leader_config)
+
+    logger.info("Checking leader calibration file:")
+    logger.info("Leader config path: %s", leader_config_full_path)
+    logger.info("Leader config exists: %s", os.path.exists(leader_config_full_path))
+
+    os.makedirs(LEADER_CONFIG_PATH, exist_ok=True)
+    leader_target_path = os.path.join(LEADER_CONFIG_PATH, f"{leader_config_name}.json")
+
+    if not os.path.exists(leader_target_path):
+        if os.path.exists(leader_config_full_path):
+            shutil.copy2(leader_config_full_path, leader_target_path)
+            logger.info("Copied leader calibration to %s", leader_target_path)
+        else:
+            raise FileNotFoundError(f"Leader calibration file not found: {leader_config_full_path}")
+    else:
+        logger.info("Leader calibration already exists at %s", leader_target_path)
+
+    return leader_config_name
+
+
 def setup_follower_calibration_file(follower_config: str):
     """Setup follower calibration file in the correct location for replay functionality"""
     # Extract config name from file path (remove .json extension)

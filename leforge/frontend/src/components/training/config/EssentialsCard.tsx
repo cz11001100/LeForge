@@ -72,6 +72,11 @@ const EssentialsCard: React.FC<EssentialsCardProps> = ({ config, updateConfig, d
               }}
             />
           </div>
+          {config.target.runner !== "local" && config.dataset_repo_id.startsWith("local/") && (
+            <p className="text-xs text-sky-700 mt-1">
+              云端训练会先把该仿真数据集私有上传到你的 Hugging Face 账号，再以 Hub 数据集启动；需要已登录 HF。
+            </p>
+          )}
         </div>
 
         <div>

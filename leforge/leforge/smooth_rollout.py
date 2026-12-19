@@ -1021,8 +1021,6 @@ class BoNInferenceEngine:
     def failed(self): return self._inner.failed
 
     def _to_robot(self, action_norm):
-        import torch
-
         inner = self._inner
         a = inner._postprocessor(action_norm.unsqueeze(0).to(inner._device))
         return a.squeeze(0).float().cpu()
@@ -1409,6 +1407,57 @@ _DEFAULT_ROUND_REST_S = 3.0
 # session's duration only budgets policy driving time.
 _DEFAULT_MAX_CORRECTION_S = 30.0
 _ROUND_END_FILE = "round_end"
+_RESET_FILE = "sim_reset"
+
+
+def _reset_sim_episode(ctx, strategy=None, seed: int | None = None) -> bool:
+    """Reset SimRobot and planner state from the rollout control thread."""
+    robot = ctx.hardware.robot_wrapper
+    if not callable(getattr(robot.inner, "start_episode", None)):
+        return False
+    robot.start_episode(seed=seed)
+    if strategy is not None:
+        _reset_planner(strategy)
+    obs = robot.get_observation()
+    ctx.hardware.initial_position = {
+        key: float(value) for key, value in obs.items() if key.endswith(".pos")
+    }
+    logger.info("SimRobot episode reset (seed=%s)", seed)
+    return True
+
+
+def _consume_sim_reset(ctx, strategy) -> None:
+    path = _PREVIEW_DIR / _RESET_FILE
+    if not path.exists():
+        return
+    try:
+        payload = json.loads(path.read_text())
+        seed = payload.get("seed")
+        if seed is not None:
+            seed = int(seed)
+    except (OSError, ValueError, TypeError):
+        seed = None
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        _reset_sim_episode(ctx, strategy, seed)
+    except Exception:
+        logger.warning("SimRobot reset request failed", exc_info=True)
+
+
+def _install_sim_reset_watcher(strategy, ctx) -> None:
+    if ctx is None or not callable(getattr(ctx.hardware.robot_wrapper.inner, "start_episode", None)):
+        return
+    original_tick = strategy._tick
+
+    def tick_with_sim_reset(*args, **kwargs):
+        _consume_sim_reset(ctx, strategy)
+        return original_tick(*args, **kwargs)
+
+    strategy._tick = tick_with_sim_reset
+    logger.info("SimRobot reset watcher installed")
 
 
 def _run_one_round(strategy, ctx, round_end: Path) -> None:
@@ -1490,6 +1539,8 @@ def main() -> None:
     max_correction_s = float(opts.get("max_correction_s", _DEFAULT_MAX_CORRECTION_S) or 0.0)
     # Per-episode ceiling for the 修整 flow: 0 disables it.
     per_episode_s = float(opts.get("per_episode_s", 0.0) or 0.0)
+    sim_seed_raw = opts.get("sim_seed")
+    sim_seed = int(sim_seed_raw) if sim_seed_raw not in (None, "") else None
 
     import lerobot.scripts.lerobot_rollout as lr
 
@@ -1510,6 +1561,7 @@ def main() -> None:
     _start_memory_reclaimer()
     try:
         (_PREVIEW_DIR / _ROUND_END_FILE).unlink(missing_ok=True)
+        (_PREVIEW_DIR / _RESET_FILE).unlink(missing_ok=True)
     except OSError:
         pass
     ctx_holder: dict = {}
@@ -1517,6 +1569,11 @@ def main() -> None:
     def build_with_smoothing(cfg, shutdown_event):
         ctx = orig_build(cfg, shutdown_event)
         ctx_holder["ctx"] = ctx
+        if sim_seed is not None:
+            try:
+                _reset_sim_episode(ctx, seed=sim_seed)
+            except Exception:
+                logger.warning("Initial SimRobot seed reset failed", exc_info=True)
         # A slow camera (this rig's icspring stalls past lerobot's 200ms
         # async_read budget) raises TimeoutError mid-loop and kills the whole
         # rollout. Reuse the recording path's escalating-timeout + last-frame
@@ -1593,6 +1650,7 @@ def main() -> None:
 
     def create_strategy_with_bridge(strategy_cfg):
         strategy = orig_create_strategy(strategy_cfg)
+        _install_sim_reset_watcher(strategy, ctx_holder.get("ctx"))
         # Recording strategies take their cues from a keyboard listener, which a
         # server-spawned subprocess has no access to; route them to the UI instead.
         if getattr(strategy_cfg, "type", "base") != "base":
@@ -1638,6 +1696,10 @@ def main() -> None:
                         _strategy.return_to_initial_position(ctx.hardware)
                     except Exception:
                         logger.warning("Return-to-home between rounds failed", exc_info=True)
+                    try:
+                        _reset_sim_episode(ctx, _strategy)
+                    except Exception:
+                        logger.warning("SimRobot reset between rounds failed", exc_info=True)
                     _settle(ctx, rest_s)
                     logger.info("LeForge round %d/%d done", r + 1, rounds)
 

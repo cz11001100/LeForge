@@ -76,6 +76,16 @@ class ThreadSafeRobot:
                 self._record_hardware_failure("send_action", exc)
                 raise
 
+    def start_episode(self, seed: int | None = None) -> None:
+        """Reset a simulation episode under the same lock as observation/action I/O."""
+        with self._lock:
+            starter = getattr(self._robot, "start_episode", None)
+            if not callable(starter):
+                raise RuntimeError(f"{self.robot_type} does not support episode reset")
+            starter(seed=seed)
+            self._last_applied_action = None
+            self._observed_positions = {}
+
     def _record_hardware_failure(self, operation: str, error: Exception) -> None:
         # Caller owns the I/O lock. Failed commands prohibit further shutdown movement.
         if self._hardware_failure is None:

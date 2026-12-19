@@ -9,12 +9,20 @@ import {
   Loader2,
   MoreVertical,
   Play,
+  RotateCcw,
   Square,
   Video,
   VideoOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -39,7 +47,9 @@ import {
   captureInferenceSnapshot,
   endInferenceRound,
   getInferenceStatus,
+  resetInference,
   sendInferenceTakeover,
+  switchInferenceScene,
   stopInference,
   updateBonConfig,
 } from "@/lib/inferenceApi";
@@ -134,6 +144,8 @@ const Inference: React.FC = () => {
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [endingRound, setEndingRound] = useState(false);
+  const [sceneTask, setSceneTask] = useState("grasp the red ball");
+  const [sceneLoading, setSceneLoading] = useState(false);
   const [drawingBox, setDrawingBox] = useState(false);
   const [tempBox, setTempBox] = useState<number[] | null>(null);
   const drawStartRef = useRef<number[] | null>(null);
@@ -219,6 +231,32 @@ const Inference: React.FC = () => {
       clearInterval(id);
     };
   }, [baseUrl, fetchWithHeaders, navigate, toast]);
+
+  useEffect(() => {
+    if (status?.sim_task) setSceneTask(status.sim_task);
+  }, [status?.sim_task]);
+
+  const handleReset = async () => {
+    try {
+      await resetInference(baseUrl, fetchWithHeaders);
+      toast({ title: "Simulation reset requested", description: "The scene will reset on the next control tick." });
+    } catch (e) {
+      toast({ title: "Reset failed", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
+    }
+  };
+
+  const handleSceneSwitch = async (task: string) => {
+    setSceneLoading(true);
+    try {
+      await switchInferenceScene(baseUrl, fetchWithHeaders, task);
+      setSceneTask(task);
+      toast({ title: "Simulation scene switched", description: task });
+    } catch (e) {
+      toast({ title: "Scene switch failed", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
+    } finally {
+      setSceneLoading(false);
+    }
+  };
 
   const handleStop = async () => {
     setShowStopConfirm(false);
@@ -556,6 +594,28 @@ const Inference: React.FC = () => {
               {formatTime(timerSeconds)}
               <span className="text-slate-600"> / {formatTime(duration)}</span>
             </span>
+            {status.backend === "sim" && status.inference_active && (
+              <div className="flex items-center gap-2">
+                <Select value={sceneTask} onValueChange={handleSceneSwitch} disabled={sceneLoading}>
+                  <SelectTrigger className="h-8 w-40 bg-sky-50 border-sky-300 text-slate-900">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="bg-sky-100 border-sky-300 text-slate-900">
+                    <SelectItem value="grasp the red ball">Red ball</SelectItem>
+                    <SelectItem value="grasp the blue ball">Blue ball</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleReset}
+                  className="h-8 border-sky-300 bg-sky-50 text-slate-800 hover:bg-sky-200"
+                >
+                  <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                  Reset
+                </Button>
+              </div>
+            )}
             {status.inference_active && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>

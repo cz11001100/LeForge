@@ -35,9 +35,14 @@ fail() { echo "[FAIL $1] $2"; exit 1; }
 echo "[STEP 1/6] 检测 GPU"
 GPU=$(nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader 2>/dev/null || true)
 if [ -z "$GPU" ]; then
-    fail 1 "nvidia-smi 不可用：完整档需要 NVIDIA 驱动（重启实例挂载 GPU 后重试）"
+    # 平台「无卡启动」时 nvidia-smi 不可用（Exec format error / 找不到命令）。
+    # 环境本身与 GPU 无关：lerobot、ffmpeg、训练依赖都能先装好，完整档仍按 cu128
+    # 装 torch，等实例挂上显卡后不用重装即可训练。所以这里只告警，不再中止。
+    echo "[WARN] nvidia-smi 不可用（无卡模式）：继续安装，torch 仍按 cu128 装；挂上 GPU 后无需重装"
+    echo "[OK 1] 未检测到 GPU（无卡模式，继续安装）"
+else
+    echo "[OK 1] ${GPU%%$'\n'*}"
 fi
-echo "[OK 1] ${GPU%%$'\n'*}"
 
 # ---------- 2. 系统依赖 ----------
 echo "[STEP 2/6] 系统依赖（git / curl / ffmpeg）"

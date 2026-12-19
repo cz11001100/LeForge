@@ -122,6 +122,9 @@ class StepResult:
             What the simulator reports besides success, one `float32` value per env, e.g. a progress score.
             An integration fills it from its own step info. LeRobot records the last value of each episode
             and never aggregates it, so a simulator chooses its own names and units.
+        executed_actions (`np.ndarray`, *optional*):
+            Actions actually applied by the simulator, after safety/grasp residuals.
+            Falls back to the requested actions when an environment does not report it.
     """
 
     obs: dict[str, np.ndarray]
@@ -132,6 +135,7 @@ class StepResult:
     is_success: np.ndarray
     elapsed_steps: np.ndarray
     metrics: dict[str, np.ndarray] = field(default_factory=dict)
+    executed_actions: np.ndarray | None = None
 
     def frames(self) -> tuple[np.ndarray, ...]:
         """Return one frame per env from the first RGB observation, including terminal frames."""
@@ -142,9 +146,12 @@ class StepResult:
 
     def info(self) -> dict[str, Any]:
         """Return the Gymnasium `info` dict for this step."""
-        return {
+        info = {
             "is_success": self.is_success,
             "task": self.task,
             "elapsed_steps": self.elapsed_steps,
             "metrics": self.metrics,
         }
+        if self.executed_actions is not None:
+            info["executed_action"] = self.executed_actions
+        return info

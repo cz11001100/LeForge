@@ -347,6 +347,14 @@ def rollout(
 
             # Apply the next action.
             observation, reward, terminated, truncated, info = env.step(action_numpy)
+            # Some environments apply a safety/grasp residual before stepping.
+            # When they report the executed action, train/evaluate on that action
+            # rather than the raw policy output so recordings match physics.
+            executed_action = info.get("executed_action")
+            if executed_action is not None:
+                executed_array = np.asarray(executed_action, dtype=np.float32)
+                if executed_array.shape == action_numpy.shape:
+                    action_numpy = executed_array
             if render_callback is not None:
                 render_callback(env)
 

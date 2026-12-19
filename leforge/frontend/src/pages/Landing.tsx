@@ -70,6 +70,8 @@ const Landing = () => {
   const [episodeTimeS, setEpisodeTimeS] = useState(60);
   const [resetTimeS, setResetTimeS] = useState(15);
   const [streamingEncoding, setStreamingEncoding] = useState(true);
+  const [recordingBackend, setRecordingBackend] = useState<"hardware" | "sim">("hardware");
+  const [recordingSimTarget, setRecordingSimTarget] = useState<"grasp the red ball" | "grasp the blue ball">("grasp the red ball");
   const [resume, setResume] = useState(false);
   const [resumeRepoId, setResumeRepoId] = useState<string | null>(null); // Full repo_id for resume
   const [cameras, setCameras] = useState<CameraConfig[]>([]);
@@ -267,7 +269,9 @@ const Landing = () => {
   };
 
   const handleStartRecording = async () => {
-    if (!selectedRecord) {
+    const teleopMode = getTeleopMode();
+    const robot = selectedRecord;
+    if (recordingBackend === "hardware" && !robot) {
       toast({
         title: "No robot selected",
         description: "Select or create a robot on the Landing page first.",
@@ -275,11 +279,18 @@ const Landing = () => {
       });
       return;
     }
-    const robot = selectedRecord;
-    if (!robot.is_clean) {
+    if (recordingBackend === "hardware" && robot && !robot.is_clean) {
       toast({
         title: "Robot not ready",
         description: `${robot.name} is missing a calibration. Configure it before recording.`,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (recordingBackend === "sim" && teleopMode === "leader" && (!robot?.leader_port || !robot?.leader_config)) {
+      toast({
+        title: "Leader not configured",
+        description: "Leader recording of the simulator needs a configured leader arm.",
         variant: "destructive",
       });
       return;
@@ -301,7 +312,7 @@ const Landing = () => {
           ? `${auth.username}/${datasetName}`
           : datasetName);
 
-    if (cameras.length > 0 && releaseStreamsRef.current) {
+    if (recordingBackend === "hardware" && cameras.length > 0 && releaseStreamsRef.current) {
       console.log("🔓 Releasing camera streams before starting recording...");
       toast({
         title: "Preparing Camera Resources",
@@ -351,10 +362,12 @@ const Landing = () => {
     );
 
     const recordingConfig = {
-      leader_port: robot.leader_port,
-      follower_port: robot.follower_port,
-      leader_config: robot.leader_config,
-      follower_config: robot.follower_config,
+      backend: recordingBackend,
+      sim_task: recordingBackend === "sim" ? recordingSimTarget : "",
+      leader_port: robot?.leader_port ?? "",
+      follower_port: recordingBackend === "sim" ? "" : robot?.follower_port ?? "",
+      leader_config: robot?.leader_config ?? "",
+      follower_config: recordingBackend === "sim" ? "" : robot?.follower_config ?? "",
       dataset_repo_id: datasetRepoId,
       single_task: singleTask,
       num_episodes: numEpisodes,
@@ -365,9 +378,9 @@ const Landing = () => {
       push_to_hub: false,
       resume: resume,
       streaming_encoding: streamingEncoding,
-      cameras: cameraDict,
-      ema_alpha: emaEnabled ? emaAlpha : null,
-      teleop_mode: getTeleopMode(),
+      cameras: recordingBackend === "sim" ? {} : cameraDict,
+      ema_alpha: recordingBackend === "sim" ? null : emaEnabled ? emaAlpha : null,
+      teleop_mode: teleopMode,
     };
 
     setShowRecordingModal(false);
@@ -635,6 +648,10 @@ const Landing = () => {
         setResetTimeS={setResetTimeS}
         streamingEncoding={streamingEncoding}
         setStreamingEncoding={setStreamingEncoding}
+        backend={recordingBackend}
+        setBackend={setRecordingBackend}
+        simTarget={recordingSimTarget}
+        setSimTarget={setRecordingSimTarget}
         resume={resume}
         setResume={setResume}
         cameras={cameras}

@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Crosshair, RotateCcw } from "lucide-react";
 import { useNavigate } from "react-router-dom";
+import { Button } from "@/components/ui/button";
 import VisualizerPanel from "@/components/control/VisualizerPanel";
 import TeleopCameraPanel from "@/components/control/TeleopCameraPanel";
 import {
@@ -21,6 +23,27 @@ const TeleoperationPage = () => {
 
   const [mode, setMode] = useState<TeleopMode>(() => getTeleopMode());
   const [switching, setSwitching] = useState(false);
+  const [backend, setBackend] = useState("hardware");
+  const [simCameras, setSimCameras] = useState<string[]>([]);
+  const [resetting, setResetting] = useState(false);
+  const [recoveringBalls, setRecoveringBalls] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchWithHeaders(`${baseUrl}/teleoperation-status`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        setBackend(data?.backend ?? "hardware");
+        setSimCameras(Array.isArray(data?.cameras) ? data.cameras : []);
+      })
+      .catch(() => {
+        /* The teleop page still works if status is temporarily unavailable. */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [baseUrl, fetchWithHeaders]);
 
   // Stop teleoperation exactly once, however the user leaves, so the back
   // button, an in-app link, and the unmount safety net can't double-stop or
@@ -116,6 +139,63 @@ const TeleoperationPage = () => {
     [baseUrl, fetchWithHeaders, mode, switching, toast],
   );
 
+  const handleReset = async () => {
+    setResetting(true);
+    try {
+      const res = await fetchWithHeaders(`${baseUrl}/reset-teleoperation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seed: null }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) throw new Error(data?.message || "Reset failed");
+      toast({ title: "Simulation reset requested", description: "The scene will reset on the next control tick." });
+    } catch (e) {
+      toast({ title: "Reset failed", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  // A ball knocked off the table can be restored without moving the arm.
+  const handleRecoverBalls = async () => {
+    setRecoveringBalls(true);
+    try {
+      const res = await fetchWithHeaders(`${baseUrl}/reset-ball`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok || !data?.success) throw new Error(data?.message || "Recovery failed");
+      toast({
+        title: "Balls recovered",
+        description: "The task balls are back at this episode's starting poses.",
+      });
+    } catch (e) {
+      toast({
+        title: "Could not recover the balls",
+        description: e instanceof Error ? e.message : String(e),
+        variant: "destructive",
+      });
+    } finally {
+      setRecoveringBalls(false);
+    }
+  };
+
+  // Switching windows can drop a key release on X11 and leave it stuck down.
+  // The page tells the backend to clear held keys whenever it loses focus.
+  useEffect(() => {
+    const release = () => {
+      fetch(`${baseUrl}/release-keys`, { method: "POST" }).catch(() => {});
+    };
+    const onVisibility = () => {
+      if (document.hidden) release();
+    };
+    window.addEventListener("blur", release);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("blur", release);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [baseUrl]);
+
   const handleGoBack = async () => {
     await stopTeleoperation();
     navigate("/");
@@ -127,17 +207,59 @@ const TeleoperationPage = () => {
         <VisualizerPanel
           onGoBack={handleGoBack}
           className="lg:w-full"
-          rightSlot={<TeleopCameraPanel />}
+          rightSlot={<TeleopCameraPanel backend={backend} cameras={simCameras} />}
           headerExtra={
             <>
+              {backend === "sim" && (
+                <>
+                  <span className="hidden rounded border border-sky-300 bg-sky-100 px-2 py-1 text-xs text-slate-700 md:inline">
+                    MuJoCo SimRobot
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleReset}
+                    disabled={resetting}
+                    className="h-8 border-sky-300 bg-sky-50 text-slate-800 hover:bg-sky-200"
+                  >
+                    <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                    Reset
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={handleRecoverBalls}
+                    disabled={recoveringBalls}
+                    title="把滚出桌面的球放回本集初始位置，机械臂保持当前姿态"
+                    className="h-8 border-sky-300 bg-sky-50 text-slate-800 hover:bg-sky-200"
+                  >
+                    <Crosshair className="mr-1 h-3.5 w-3.5" />
+                    Recover ball
+                  </Button>
+                </>
+              )}
+              {mode === "keyboard_joint" && (
+                <span className="hidden text-xs text-slate-600 lg:inline">
+                  ←→ 肩转 · ↓↑ 肩升降 · A/D 肘 · S/W 腕俯仰 · Q/E 腕转 · F/R 夹爪
+                </span>
+              )}
               {mode === "keyboard_ee" && (
                 <span className="hidden text-xs text-slate-600 md:inline">
-                  ↑↓ 前后 · ←→ 左右 · Shift 上下 · Ctrl 开/合
+                  ↑↓ 前后 · ←→ 左右 · 左Shift 降 / 右Shift 升 · 左Ctrl 合 / 右Ctrl 开
                 </span>
               )}
               <Select
                 value={mode}
-                onValueChange={(value) => handleModeChange(value as TeleopMode)}
+                onValueChange={(value) => {
+                  handleModeChange(value as TeleopMode);
+                  // Radix restores focus to the trigger after a selection; if
+                  // it stays there, arrow keys drive the dropdown instead of
+                  // the arm. Drop focus back to the page.
+                  (document.activeElement as HTMLElement | null)?.blur();
+                  requestAnimationFrame(() => {
+                    (document.activeElement as HTMLElement | null)?.blur();
+                  });
+                }}
                 disabled={switching}
               >
                 <SelectTrigger className="h-8 w-40 bg-sky-50 border-sky-300 text-slate-900">
@@ -145,7 +267,9 @@ const TeleoperationPage = () => {
                 </SelectTrigger>
                 <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
                   <SelectItem value="leader">{TELEOP_MODE_LABELS.leader}</SelectItem>
+                  <SelectItem value="keyboard_joint">{TELEOP_MODE_LABELS.keyboard_joint}</SelectItem>
                   <SelectItem value="keyboard_ee">{TELEOP_MODE_LABELS.keyboard_ee}</SelectItem>
+                  <SelectItem value="sim_expert">{TELEOP_MODE_LABELS.sim_expert}</SelectItem>
                 </SelectContent>
               </Select>
             </>

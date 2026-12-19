@@ -29,6 +29,14 @@ REQUIRED_PATHS = {
     "/move-arm",
     "/stop-teleoperation",
     "/teleoperation-status",
+    "/teleoperation-camera-feed/{cam_key}",
+    "/reset-teleoperation",
+    "/inference-reset",
+    "/inference-scene",
+    "/start-replay",
+    "/stop-replay",
+    "/replay-status",
+    "/replay-camera-feed/{cam_key}",
     "/joint-positions",
     "/start-recording",
     "/stop-recording",
@@ -65,9 +73,8 @@ def test_health_endpoint_returns_dict(client: TestClient) -> None:
 
 
 def test_sim_eval_options_default_replan_and_validate_positive() -> None:
-    from pydantic import ValidationError
-
     from leforge.server import SimEvalOptions
+    from pydantic import ValidationError
 
     assert SimEvalOptions().replan_steps == 20
     assert SimEvalOptions().max_episode_steps == 400

@@ -3,8 +3,13 @@ import { Fetcher, apiRequest } from "./apiClient";
 export type CaptureMode = "base" | "dagger" | "highlight" | "sentry";
 
 export interface StartInferenceRequest {
-  follower_port: string;
-  follower_config: string;
+  follower_port?: string;
+  follower_config?: string;
+  backend?: "hardware" | "sim";
+  sim_env?: string;
+  sim_task_id?: number | null;
+  sim_task?: string;
+  sim_seed?: number | null;
   policy_ref: string;
   task: string;
   cameras: Record<string, {
@@ -130,6 +135,8 @@ export interface InferenceStatus {
   current_run?: number;
   total_runs?: number;
   camera_names?: string[];
+  backend?: "hardware" | "sim";
+  sim_task?: string;
   capture_mode?: CaptureMode;
   dataset_repo_id?: string | null;
   // Dataset-wide episode target (段数上限): a resumed dataset counts toward this
@@ -169,6 +176,31 @@ export async function stopInference(
   return apiRequest<{ message: string }>(baseUrl, fetcher, "/stop-inference", {
     method: "POST",
     action: "Stop inference",
+  });
+}
+
+export async function resetInference(
+  baseUrl: string,
+  fetcher: Fetcher,
+  seed?: number,
+): Promise<{ message: string; seed?: number }> {
+  return apiRequest(baseUrl, fetcher, "/inference-reset", {
+    method: "POST",
+    body: { seed: seed ?? null },
+    action: "Reset simulation episode",
+  });
+}
+
+export async function switchInferenceScene(
+  baseUrl: string,
+  fetcher: Fetcher,
+  task: string,
+  seed?: number,
+): Promise<{ message: string; sim_task?: string }> {
+  return apiRequest(baseUrl, fetcher, "/inference-scene", {
+    method: "POST",
+    body: { task, seed: seed ?? null },
+    action: "Switch simulation scene",
   });
 }
 

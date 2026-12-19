@@ -164,6 +164,64 @@ export async function getDatasetStatistics(
   );
 }
 
+export interface StartReplayRequest {
+  repo_id: string;
+  episode: number;
+  backend?: "hardware" | "sim";
+  follower_port?: string;
+  follower_config?: string;
+  sim_env?: string;
+  sim_task_id?: number | null;
+  sim_task?: string;
+  root?: string;
+  fps?: number;
+}
+
+export interface ReplayStatus {
+  replay_active: boolean;
+  exited?: boolean;
+  exit_code?: number | null;
+  repo_id?: string | null;
+  episode?: number | null;
+  backend?: "hardware" | "sim";
+  camera_names?: string[];
+  log_path?: string | null;
+  elapsed_s?: number;
+}
+
+export async function startReplay(
+  baseUrl: string,
+  fetcher: Fetcher,
+  request: StartReplayRequest,
+): Promise<{ message: string; log_path: string }> {
+  return apiRequest(baseUrl, fetcher, "/start-replay", {
+    method: "POST",
+    body: request,
+    action: "Start dataset replay",
+  });
+}
+
+export async function stopReplay(
+  baseUrl: string,
+  fetcher: Fetcher,
+): Promise<{ message: string }> {
+  return apiRequest(baseUrl, fetcher, "/stop-replay", {
+    method: "POST",
+    action: "Stop dataset replay",
+  });
+}
+
+export async function getReplayStatus(
+  baseUrl: string,
+  fetcher: Fetcher,
+): Promise<ReplayStatus> {
+  return apiRequest(baseUrl, fetcher, "/replay-status", { action: "Get replay status" });
+}
+
+export function replayCameraUrl(baseUrl: string, camera: string): string {
+  return `${baseUrl}/replay-camera-feed/${encodeURIComponent(camera)}`;
+}
+
 // ---------------------------------------------------------------------------
 // Local dataset viewer
 // ---------------------------------------------------------------------------

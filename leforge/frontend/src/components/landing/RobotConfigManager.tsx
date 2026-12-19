@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useApi } from "@/contexts/ApiContext";
 import { useToast } from "@/hooks/use-toast";
 import { RobotRecord } from "@/hooks/useRobots";
-import { getTeleopMode } from "@/lib/teleopMode";
+import { getTeleopMode, setTeleopMode } from "@/lib/teleopMode";
 import RobotTile from "./RobotTile";
 
 interface RobotConfigManagerProps {
@@ -37,18 +37,8 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
     navigate("/calibration", { state: { robot_name: name } });
   };
 
-  const handleTeleop = async (robot: RobotRecord) => {
+  const startTeleoperation = async (requestBody: Record<string, unknown>, label: string) => {
     try {
-      const requestBody = {
-        leader_port: robot.leader_port,
-        follower_port: robot.follower_port,
-        leader_config: robot.leader_config,
-        follower_config: robot.follower_config,
-        ema_alpha: emaEnabled ? emaAlpha : null,
-        teleop_mode: getTeleopMode(),
-      };
-      console.log("Starting teleoperation with request:", requestBody);
-      
       const res = await fetchWithHeaders(`${baseUrl}/move-arm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -61,7 +51,7 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
       if (res.ok && data.success) {
         toast({
           title: "Teleoperation Started",
-          description: data.message || `Started teleoperation for ${robot.name}.`,
+          description: data.message || `Started teleoperation for ${label}.`,
         });
         navigate("/teleoperation");
       } else {
@@ -71,13 +61,48 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
           variant: "destructive",
         });
       }
-    } catch (e) {
+    } catch {
       toast({
         title: "Connection Error",
         description: "Could not connect to the backend server.",
         variant: "destructive",
       });
     }
+  };
+
+  const handleTeleop = (robot: RobotRecord) => {
+    void startTeleoperation(
+      {
+        backend: "hardware",
+        leader_port: robot.leader_port,
+        follower_port: robot.follower_port,
+        leader_config: robot.leader_config,
+        follower_config: robot.follower_config,
+        ema_alpha: emaEnabled ? emaAlpha : null,
+        teleop_mode: getTeleopMode(),
+      },
+      robot.name,
+    );
+  };
+
+  const handleSimTeleop = () => {
+    const requestedMode = getTeleopMode();
+    const leaderReady = !!selectedRecord?.leader_port && !!selectedRecord.leader_config;
+    // Simulation never needs a follower. When no configured leader is available,
+    // fall back to direct joint keys instead of blocking the user on the landing page.
+    const simMode = requestedMode === "leader" && !leaderReady ? "keyboard_joint" : requestedMode;
+    if (simMode !== requestedMode) setTeleopMode(simMode);
+    void startTeleoperation(
+      {
+        backend: "sim",
+        leader_port: simMode === "leader" ? selectedRecord?.leader_port ?? "" : "",
+        follower_port: "",
+        leader_config: simMode === "leader" ? selectedRecord?.leader_config ?? "" : "",
+        follower_config: "",
+        teleop_mode: simMode,
+      },
+      simMode === "leader" ? "the SO-101 simulator with leader" : "the SO-101 simulator with keyboard",
+    );
   };
 
   return (
@@ -90,6 +115,7 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
       onCreateNew={createRobot}
       onConfigure={handleConfigure}
       onTeleop={handleTeleop}
+      onSimTeleop={handleSimTeleop}
       onDelete={deleteRobot}
     />
   );

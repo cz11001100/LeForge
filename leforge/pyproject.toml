@@ -19,7 +19,7 @@ dependencies = [
     "paramiko>=3.4.0",
     # Closed-loop sim evaluation (leforge/sim_eval.py): MuJoCo EnvHub scene and
     # episode video writing. EGL offscreen rendering needs no display.
-    "mujoco>=3.3.0,<4",
+    "mujoco>=4.0.1,<5",
     "gymnasium>=0.29",
     "imageio>=2.31",
     # Dataset format import/export (leforge/dataset_io): ALOHA/robomimic HDF5

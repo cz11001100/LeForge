@@ -473,7 +473,7 @@ uv pip install --python "$VENV_PY" --no-deps -e "$ROOT/leforge"
 FAILED_STEP="步骤5c 仿真评测依赖（MuJoCo）"
 info "安装仿真评测依赖（MuJoCo / gymnasium / imageio）..."
 uv pip install --python "$VENV_PY" \
-    "mujoco>=3.3.0,<4" "gymnasium>=0.29" "imageio>=2.31"
+    "mujoco>=4.0.1,<5" "gymnasium>=0.29" "imageio>=2.31"
 
 # ---------- 修复 torchcodec 缺 FFmpeg 共享库 ----------
 FAILED_STEP="步骤5b torchcodec 的 FFmpeg 共享库"

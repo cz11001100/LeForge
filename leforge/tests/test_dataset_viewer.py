@@ -282,8 +282,10 @@ def test_sim_eval_grasp_assist_is_labeled_and_not_rankable(tmp_path: Path, monke
         max_episode_steps=2,
         grasp_assist=True,
     )
-    assert "--policy.n_action_steps=20" in captured
-    env_arg = next(arg for arg in captured if arg.startswith("--env.make_env_kwargs="))
+    assert "leforge.sim_eval_runtime" in captured
+    assert "--replan-steps=20" in captured
+    assert "--grasp-assist" in captured
+    env_arg = next(arg for arg in captured if arg.startswith("--env-extra="))
     assert json.loads(env_arg.split("=", 1)[1])["grasp_assist"] is True
     assert result["grasp_assist"] is True
     assert result["ranking_eligible"] is False

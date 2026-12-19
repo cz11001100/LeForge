@@ -159,6 +159,21 @@ class SimRobot(Robot):
         self._env.reset(seed=seed)
         self.latest = self._env.latest
 
+    def reset_balls(self) -> None:
+        """Put the task balls back at this episode's starting poses.
+
+        Simulation-only recovery for a ball knocked off the table: the arm
+        keeps its pose and the episode (and recorded task) continues.
+        """
+        envs = getattr(self._env, "_envs", None)
+        if not envs:
+            raise RuntimeError("Ball recovery needs a local simulator")
+        for env in envs:
+            reset = getattr(env, "reset_balls", None)
+            if reset is None:
+                raise RuntimeError("This simulator does not support ball recovery")
+            reset()
+
     @property
     def episode_ended(self) -> bool:
         return self.latest is not None and bool(self.latest.terminated[0] or self.latest.truncated[0])

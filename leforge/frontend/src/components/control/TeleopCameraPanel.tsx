@@ -1,9 +1,10 @@
 import React, { useState, useMemo, useEffect, useRef } from "react";
-import { RefreshCw, CameraOff, Check } from "lucide-react";
+import { RefreshCw, CameraOff, Check, VideoOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { useRobots } from "@/hooks/useRobots";
+import { useApi } from "@/contexts/ApiContext";
 import { useBrowserCameras } from "@/hooks/useBrowserCameras";
 import { useCameraStream } from "@/hooks/useCameraStream";
 import CameraFeed, { StreamCameraFeed } from "./CameraFeed";
@@ -18,7 +19,17 @@ import CameraFeed, { StreamCameraFeed } from "./CameraFeed";
  * preview to assign it to the robot camera. This bypasses unreliable
  * name-based matching entirely.
  */
-const TeleopCameraPanel: React.FC = () => {
+interface TeleopCameraPanelProps {
+  backend?: string;
+  cameras?: string[];
+}
+
+const TeleopCameraPanel: React.FC<TeleopCameraPanelProps> = ({
+  backend = "hardware",
+  cameras = [],
+}) => {
+  const { baseUrl } = useApi();
+  const simMode = backend === "sim";
   const [enabled, setEnabled] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [permissionState, setPermissionState] = useState<PermissionState | "unknown">("unknown");
@@ -36,14 +47,18 @@ const TeleopCameraPanel: React.FC = () => {
     enumerate: enumerateBrowserCameras,
   } = useBrowserCameras();
 
-  // Enumerate browser cameras when the panel is turned on.
+  // Simulation cameras are served by the backend and need no browser permission.
   useEffect(() => {
+    if (simMode) {
+      setEnabled(true);
+      return;
+    }
     if (enabled) enumerateBrowserCameras();
-  }, [enabled, enumerateBrowserCameras]);
+  }, [enabled, enumerateBrowserCameras, simMode]);
 
   // Check the Permissions API state so we can show targeted guidance.
   useEffect(() => {
-    if (!enabled || !navigator.permissions) return;
+    if (!enabled || simMode || !navigator.permissions) return;
     let mounted = true;
     navigator.permissions.query({ name: "camera" as PermissionName }).then((status) => {
       if (!mounted) return;
@@ -53,13 +68,22 @@ const TeleopCameraPanel: React.FC = () => {
       return () => status.removeEventListener("change", onChange);
     });
     return () => { mounted = false; };
-  }, [enabled]);
+  }, [enabled, simMode]);
 
   // Resolve deviceIds for each robot-configured camera. Priority:
   //   1. Stored device_id on the robot config
   //   2. Manual assignment from the visual picker
-  const configured = selectedRecord?.cameras ?? [];
+  const configured = useMemo(() => selectedRecord?.cameras ?? [], [selectedRecord]);
   const feeds = useMemo(() => {
+    if (simMode) {
+      return cameras.map((key) => ({
+        key,
+        name: key,
+        deviceId: undefined,
+        url: undefined,
+        rotation: 0,
+      }));
+    }
     return configured.map((c) => {
       let deviceId = c.device_id;
       if (!deviceId && manualAssignments[c.id]) {
@@ -74,7 +98,7 @@ const TeleopCameraPanel: React.FC = () => {
         rotation: c.rotation ?? 0,
       };
     });
-  }, [configured, manualAssignments]);
+  }, [cameras, configured, manualAssignments, simMode]);
 
   const permissionDenied = permissionState === "denied" || browserPermissionDenied;
   const unassignedFeeds = feeds.filter((f) => !f.deviceId && !f.url);
@@ -103,6 +127,10 @@ const TeleopCameraPanel: React.FC = () => {
   }, [browserCameras]);
 
   const handleRetry = async () => {
+    if (simMode) {
+      setReloadKey((k) => k + 1);
+      return;
+    }
     if (navigator.permissions) {
       const status = await navigator.permissions.query({ name: "camera" as PermissionName });
       setPermissionState(status.state);
@@ -170,7 +198,22 @@ const TeleopCameraPanel: React.FC = () => {
       </div>
 
       {enabled ? (
-        permissionDenied && hasBrowserFeeds ? (
+        simMode ? (
+          feeds.length > 0 ? (
+            <div className="flex flex-col gap-3 overflow-y-auto">
+              {feeds.map((feed) => (
+                <BackendCameraFeed
+                  key={`sim:${feed.key}:${reloadKey}`}
+                  baseUrl={baseUrl}
+                  camera={feed.key}
+                  label={feed.name}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-slate-600">Waiting for simulation cameras…</p>
+          )
+        ) : permissionDenied && hasBrowserFeeds ? (
           <div className="flex flex-col items-center gap-3 py-6 text-center">
             <CameraOff className="w-10 h-10 text-amber-500" />
             <div className="space-y-1">
@@ -238,6 +281,44 @@ const TeleopCameraPanel: React.FC = () => {
           Turn on to watch your cameras while you teleoperate.
         </p>
       )}
+    </div>
+  );
+};
+
+interface BackendCameraFeedProps {
+  baseUrl: string;
+  camera: string;
+  label: string;
+}
+
+/** MJPEG stream rendered by SimRobot and served by the LeForge backend. */
+const BackendCameraFeed: React.FC<BackendCameraFeedProps> = ({
+  baseUrl,
+  camera,
+  label,
+}) => {
+  const [failed, setFailed] = useState(false);
+  const labels: Record<string, string> = { up: "Top", side: "Side", wrist: "Wrist" };
+
+  return (
+    <div className="bg-sky-100 rounded-lg border border-sky-300 overflow-hidden">
+      <div className="aspect-[4/3] bg-sky-50 relative">
+        {failed ? (
+          <div className="w-full h-full flex items-center justify-center">
+            <VideoOff className="w-8 h-8 text-slate-600" />
+          </div>
+        ) : (
+          <img
+            src={`${baseUrl}/teleoperation-camera-feed/${encodeURIComponent(camera)}`}
+            alt={`${labels[camera] || label} simulation preview`}
+            className="w-full h-full object-cover"
+            onError={() => setFailed(true)}
+          />
+        )}
+      </div>
+      <div className="p-2 text-sm text-slate-700 truncate border-t border-sky-200">
+        {labels[camera] || label}
+      </div>
     </div>
   );
 };

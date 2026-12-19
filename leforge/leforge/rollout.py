@@ -37,6 +37,12 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from .robot_factory import (
+    ROBOT_BACKEND_HARDWARE,
+    ROBOT_BACKEND_SIM,
+    normalize_robot_backend,
+    robot_cli_args,
+)
 from .utils.config import (
     LEADER_CONFIG_PATH,
     setup_calibration_files,
@@ -47,8 +53,8 @@ logger = logging.getLogger(__name__)
 
 
 class InferenceRequest(BaseModel):
-    follower_port: str
-    follower_config: str
+    follower_port: str = ""
+    follower_config: str = ""
     policy_ref: str  # opaque ref returned by /jobs/{id}/checkpoints
     task: str = ""
     cameras: dict[str, dict[str, Any]] = {}
@@ -95,10 +101,24 @@ class InferenceRequest(BaseModel):
     bon_target_box: list[float] | None = None  # normalized [x1,y1,x2,y2]
     bon_calibration_id: str = ""
     bon_aim_repo: str = ""  # dataset holding meta/aim_calibration.json
+    backend: str = ROBOT_BACKEND_HARDWARE
+    sim_env: str = ""
+    sim_task_id: int | None = None
+    sim_task: str = ""  # scene instruction, e.g. "grasp the blue ball"
+    sim_seed: int | None = None
 
 
 class TakeoverRequest(BaseModel):
     action: str  # dagger: pause | correct | stop;  highlight: save | push | stop
+
+
+class InferenceResetRequest(BaseModel):
+    seed: int | None = None
+
+
+class InferenceSceneRequest(BaseModel):
+    task: str
+    seed: int | None = None
 
 
 inference_active: bool = False
@@ -426,6 +446,8 @@ _TAKEOVER_STATE_FILE = "takeover_state.json"
 # session; the subprocess returns home, rests and starts the next round in the
 # same process (no model reload).
 _ROUND_END_FILE = "round_end"
+# SimRobot reset request consumed on the rollout control thread.
+_SIM_RESET_FILE = "sim_reset"
 # The subprocess publishes BoN state only when it was launched with BoN. Left
 # un-cleared, a previous run's file masquerades as live state (ghost panel and
 # disabled manual judging), and a leftover config hot-disables the next run.
@@ -1222,13 +1244,33 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
     global _inference_remaining_runs, _inference_current_run, _inference_restart_config
     global _inference_setup_retries, _inference_last_exit_at
 
+    backend = normalize_robot_backend(request.backend)
+    if backend == ROBOT_BACKEND_HARDWARE and (not request.follower_port or not request.follower_config):
+        return {
+            "success": False,
+            "status_code": 400,
+            "message": "Hardware inference requires a follower port and calibration.",
+        }
+    if backend == ROBOT_BACKEND_SIM and request.capture_mode != "base":
+        return {
+            "success": False,
+            "status_code": 400,
+            "message": "Simulation inference currently supports the base strategy; use simulation recording for data collection.",
+        }
+    if backend == ROBOT_BACKEND_SIM and request.bon_enabled:
+        return {
+            "success": False,
+            "status_code": 400,
+            "message": "Best-of-N capture is not available for SimRobot yet; use base simulation inference.",
+        }
+
     # A fresh operator-initiated session (no run in flight) resets the transient
     # setup-retry budget; internal retries/restarts keep their count.
     if _inference_current_run == 0:
         _inference_setup_retries = 0
 
     # Mutex with teleop and recording: all three drive the same serial bus.
-    from . import record as _record, teleoperate as _teleoperate
+    from . import record as _record, replay as _replay, teleoperate as _teleoperate
 
     with _state_lock:
         if _teleoperate.teleoperation_active:
@@ -1242,6 +1284,12 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
                 "success": False,
                 "status_code": 409,
                 "message": "Recording is currently active. Stop it first.",
+            }
+        if _replay.replay_active:
+            return {
+                "success": False,
+                "status_code": 409,
+                "message": "Dataset replay is currently active. Stop it first.",
             }
         if inference_active:
             return {
@@ -1258,11 +1306,13 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
     # locked).
     log_handle = None
     try:
-        # `setup_follower_calibration_file` returns the basename without the
-        # .json extension. We need that stripped form for `--robot.id`,
-        # because lerobot appends `.json` itself when constructing
-        # `calibration_dir / f"{id}.json"`.
-        follower_id = setup_follower_calibration_file(request.follower_config)
+        # Hardware needs the stripped calibration id; SimRobot has no motor
+        # calibration and is configured entirely by its EnvHub environment.
+        follower_id = (
+            setup_follower_calibration_file(request.follower_config)
+            if backend == ROBOT_BACKEND_HARDWARE
+            else ""
+        )
         policy_path = _resolve_policy_path(request.policy_ref)
 
         # BoN selects whole chunks and needs recorded episodes for the flywheel,
@@ -1309,10 +1359,15 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             f"--strategy.type={capture_meta.get('capture_mode', 'base')}",
             f"--policy.path={policy_path}",
             f"--policy.device={_detect_device()}",
-            "--robot.type=so101_follower",
-            f"--robot.port={request.follower_port}",
-            f"--robot.id={follower_id}",
-            f"--task={request.task}",
+            *robot_cli_args(
+                backend=backend,
+                follower_port=request.follower_port,
+                follower_config_name=follower_id,
+                sim_env=request.sim_env,
+                sim_task_id=request.sim_task_id,
+                sim_task=request.sim_task,
+            ),
+            f"--task={request.task or request.sim_task}",
             # A capture session is bounded by 段数上限 and the per-episode
             # ceiling, not by wall clock: the rest screen waits on the operator.
             f"--duration={0 if _mode == 'dagger' else request.duration_s}",
@@ -1321,8 +1376,10 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             ),
             *capture_args,
         ]
-        if request.cameras:
+        if backend == ROBOT_BACKEND_HARDWARE and request.cameras:
             cmd.append(f"--robot.cameras={_format_cameras_arg(request.cameras)}")
+        if backend == ROBOT_BACKEND_SIM and request.sim_seed is not None:
+            cmd.append(f"--leforge.sim_seed={request.sim_seed}")
         if base_rounds > 1:
             cmd.extend([f"--leforge.rounds={base_rounds}", f"--leforge.rest_s={_ROUND_REST_S}"])
         if _mode == "dagger":
@@ -1363,6 +1420,7 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
                 _TAKEOVER_KEY_FILE,
                 _TAKEOVER_STATE_FILE,
                 _ROUND_END_FILE,
+                _SIM_RESET_FILE,
                 _BON_STATE_FILE,
                 _BON_CONFIG_FILE,
             ):
@@ -1417,6 +1475,11 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             inference_active = False
         return {"success": False, "status_code": 500, "message": f"Failed to start inference: {exc}"}
 
+    preview_cameras = (
+        dict(request.cameras)
+        if backend == ROBOT_BACKEND_HARDWARE
+        else {name: {} for name in ("up", "side", "wrist")}
+    )
     with _state_lock:
         _inference_proc = proc
         _inference_started_at = time.time()
@@ -1433,7 +1496,12 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             "round_duration": request.duration_s,
             "rest_s": _ROUND_REST_S,
             "log_path": str(log_path),
-            "cameras": dict(request.cameras),
+            "backend": backend,
+            "sim_env": request.sim_env,
+            "sim_task_id": request.sim_task_id,
+            "sim_task": request.sim_task,
+            "sim_seed": request.sim_seed,
+            "cameras": preview_cameras,
             # The two anti-jitter modes are mutually exclusive; the page shows
             # which one this run actually asked for.
             "rtc": bool(request.rtc),
@@ -1448,6 +1516,12 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
         # the server has nothing to restart.
         _inference_remaining_runs = 0 if base_rounds > 1 else max(0, request.n_runs - 1)
         _inference_restart_config = {
+            "backend": backend,
+            "sim_env": request.sim_env,
+            "sim_task_id": request.sim_task_id,
+            "sim_task": request.sim_task,
+            "sim_seed": request.sim_seed,
+            "n_runs": request.n_runs,
             "follower_port": request.follower_port,
             "follower_config": request.follower_config,
             "policy_ref": request.policy_ref,
@@ -1750,6 +1824,8 @@ def handle_inference_status() -> dict[str, Any]:
                 "duration_s": _inference_meta.get("duration_s"),
                 "policy_ref": _inference_meta.get("policy_ref"),
                 "log_path": _inference_meta.get("log_path"),
+                "backend": _inference_meta.get("backend", ROBOT_BACKEND_HARDWARE),
+                "sim_task": _inference_meta.get("sim_task", ""),
                 "current_run": _inference_current_run,
                 "total_runs": total_runs,
                 "camera_names": list(_inference_meta.get("cameras", {}).keys()),
@@ -1803,6 +1879,8 @@ def handle_inference_status() -> dict[str, Any]:
                         "duration_s": finished_meta.get("duration_s"),
                         "policy_ref": finished_meta.get("policy_ref"),
                         "log_path": result.get("log_path"),
+                        "backend": finished_meta.get("backend", ROBOT_BACKEND_HARDWARE),
+                        "sim_task": finished_meta.get("sim_task", ""),
                         "current_run": _inference_current_run,
                         "total_runs": total_runs,
                         "camera_names": list(finished_meta.get("cameras", {}).keys()),
@@ -1837,9 +1915,11 @@ def handle_inference_status() -> dict[str, Any]:
                         "duration_s": restart_req.duration_s,
                         "policy_ref": restart_req.policy_ref,
                         "log_path": result.get("log_path"),
+                        "backend": restart_req.backend,
+                        "sim_task": restart_req.sim_task,
                         "current_run": next_current,
                         "total_runs": total_runs,
-                        "camera_names": list(restart_req.cameras.keys()),
+                        "camera_names": list(_inference_meta.get("cameras", {}).keys()),
                         **_capture_status_fields(_inference_meta),
                 **_smoothing_status_fields(_inference_meta),
                     }
@@ -1877,6 +1957,8 @@ def handle_inference_status() -> dict[str, Any]:
                 "policy_ref": finished_meta.get("policy_ref"),
                 "duration_s": finished_meta.get("duration_s"),
                 "log_path": finished_meta.get("log_path"),
+                "backend": finished_meta.get("backend", ROBOT_BACKEND_HARDWARE),
+                "sim_task": finished_meta.get("sim_task", ""),
                 "started_at": finished_started,
                 "rollout_started_at": finished_rollout_started,
                 "rollout_elapsed_s": 0,
@@ -1898,12 +1980,58 @@ def handle_inference_status() -> dict[str, Any]:
             "duration_s": _inference_meta.get("duration_s"),
             "policy_ref": _inference_meta.get("policy_ref"),
             "log_path": _inference_meta.get("log_path"),
+            "backend": _inference_meta.get("backend", ROBOT_BACKEND_HARDWARE),
+            "sim_task": _inference_meta.get("sim_task", ""),
             "current_run": _inference_current_run,
             "total_runs": total_runs,
             "camera_names": list(_inference_meta.get("cameras", {}).keys()),
             **_capture_status_fields(_inference_meta),
                 **_smoothing_status_fields(_inference_meta),
         }
+
+
+def handle_reset_inference(request: InferenceResetRequest) -> dict[str, Any]:
+    """Reset the running SimRobot episode on its own control thread."""
+    with _state_lock:
+        if not inference_active or _inference_proc is None:
+            return {"success": False, "status_code": 409, "message": "No inference is active"}
+        if _inference_meta.get("backend") != ROBOT_BACKEND_SIM:
+            return {"success": False, "status_code": 409, "message": "Episode reset is only available for SimRobot"}
+    try:
+        _PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+        (_PREVIEW_DIR / _SIM_RESET_FILE).write_text(json.dumps({"seed": request.seed}))
+    except OSError as exc:
+        return {"success": False, "status_code": 500, "message": f"Failed to request simulation reset: {exc}"}
+    return {"success": True, "message": "Simulation reset requested", "seed": request.seed}
+
+
+def handle_switch_inference_scene(request: InferenceSceneRequest) -> dict[str, Any]:
+    """Switch the simulator task by restarting the rollout with a fresh env.
+
+    The policy prompt and the MuJoCo target ball must change together; restarting
+    the subprocess keeps that contract explicit and re-loads the scene cleanly.
+    """
+    task = (request.task or "").strip()
+    if not task:
+        return {"success": False, "status_code": 400, "message": "A simulation task is required"}
+    with _state_lock:
+        if not inference_active or _inference_proc is None:
+            return {"success": False, "status_code": 409, "message": "No inference is active"}
+        if _inference_meta.get("backend") != ROBOT_BACKEND_SIM:
+            return {"success": False, "status_code": 409, "message": "Scene switching is only available for SimRobot"}
+        config = dict(_inference_restart_config)
+    if not config:
+        return {"success": False, "status_code": 409, "message": "No restartable inference configuration"}
+
+    stopped = handle_stop_inference()
+    if not stopped.get("success"):
+        return stopped
+    config.update(task=task, sim_task=task, sim_seed=request.seed)
+    result = handle_start_inference(InferenceRequest(**config))
+    if result.get("success"):
+        result["restarted"] = True
+        result["sim_task"] = task
+    return result
 
 
 def handle_inference_snapshot() -> dict[str, Any]:

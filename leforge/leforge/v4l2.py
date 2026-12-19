@@ -29,8 +29,10 @@ logger = logging.getLogger(__name__)
 # only exists on Linux. Windows cameras are driven through DirectShow and macOS
 # through AVFoundation; there is no portable equivalent for exposure/gain, so
 # these helpers become no-ops elsewhere instead of shelling out to a missing
-# binary on every connect.
-_IS_LINUX = platform.system() == "Linux"
+# binary on every connect. Checked per call, not at import: the platform must
+# not be frozen by whichever import happens to load this module first.
+def _is_linux() -> bool:
+    return platform.system() == "Linux"
 
 # V4L2 auto_exposure menu: 1 = Manual, 3 = Aperture Priority (driver picks the
 # exposure; exposure_time_absolute goes inactive). Indices 0/2 are rejected by
@@ -106,7 +108,7 @@ def _supports(device_path: str, ctrl_name: str) -> bool:
 
 
 def apply_camera_controls(device_path: str, label: str = "") -> None:
-    if not _IS_LINUX:
+    if not _is_linux():
         return
     name = f"{label} ({device_path})" if label else device_path
     manual = _manual_for(device_path)

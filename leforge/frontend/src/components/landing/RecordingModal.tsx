@@ -17,7 +17,14 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertTriangle, CheckCircle, ChevronDown, RotateCw } from "lucide-react";
+import { AlertTriangle, CheckCircle, ChevronDown, FlaskConical, RotateCw } from "lucide-react";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import CameraConfiguration, {
   CameraConfig,
 } from "@/components/recording/CameraConfiguration";
@@ -41,6 +48,10 @@ interface RecordingModalProps {
   setResetTimeS: (value: number) => void;
   streamingEncoding: boolean;
   setStreamingEncoding: (value: boolean) => void;
+  backend: "hardware" | "sim";
+  setBackend: (value: "hardware" | "sim") => void;
+  simTarget: "grasp the red ball" | "grasp the blue ball";
+  setSimTarget: (value: "grasp the red ball" | "grasp the blue ball") => void;
   resume: boolean;
   setResume: (value: boolean) => void;
   cameras: CameraConfig[];
@@ -69,6 +80,10 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
   setResetTimeS,
   streamingEncoding,
   setStreamingEncoding,
+  backend,
+  setBackend,
+  simTarget,
+  setSimTarget,
   resume,
   setResume,
   cameras,
@@ -82,7 +97,9 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
 }) => {
   const { auth } = useHfAuth();
 
-  const canStart = !!robot && robot.is_clean;
+  const canStart = backend === "sim"
+    ? getTeleopMode() !== "leader" || (!!robot?.leader_port && !!robot?.leader_config)
+    : !!robot && robot.is_clean;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -124,7 +141,40 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
               <h3 className="text-lg font-semibold text-slate-900 border-b border-sky-300 pb-2">
                 机器人配置 Robot Configuration
               </h3>
-              {!robot ? (
+              <div className="space-y-2">
+                <Label className="text-sm font-medium text-slate-700">Robot backend</Label>
+                <Select value={backend} onValueChange={(value) => setBackend(value as "hardware" | "sim")}>
+                  <SelectTrigger className="bg-sky-50 border-sky-300 text-slate-900">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
+                    <SelectItem value="hardware">Hardware · SO101Follower</SelectItem>
+                    <SelectItem value="sim">Simulation · SimRobot</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {backend === "sim" ? (
+                <>
+                <div className="flex items-center gap-2 text-sm">
+                  <FlaskConical className="w-4 h-4 text-green-700" />
+                  <span className="text-slate-800">
+                    Recording with <strong>SO-101 MuJoCo SimRobot</strong>
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  <Label className="text-sm font-medium text-slate-700">Simulation target</Label>
+                  <Select value={simTarget} onValueChange={(value) => setSimTarget(value as typeof simTarget)}>
+                    <SelectTrigger className="bg-sky-50 border-sky-300 text-slate-900">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="bg-sky-100 border-sky-300 text-slate-900">
+                      <SelectItem value="grasp the red ball">Grasp red ball</SelectItem>
+                      <SelectItem value="grasp the blue ball">Grasp blue ball</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                </>
+              ) : !robot ? (
                 <Alert className="bg-amber-100 border-amber-300 text-amber-700">
                   <AlertTriangle className="h-4 w-4" />
                   <AlertDescription>
@@ -269,16 +319,29 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
 
             <div className="space-y-5">
             <div className="space-y-3">
-              <CameraConfiguration
-                cameras={cameras}
-                onCamerasChange={setCameras}
-                releaseStreamsRef={releaseStreamsRef}
-                readOnly
-              />
-              <p className="text-xs text-slate-600">
-                These are the cameras set up for this robot. To add or change a
-                camera, configure it on the Calibration page.
-              </p>
+              {backend === "sim" ? (
+                <div className="rounded-lg border border-sky-300 bg-sky-50 p-4 text-sm text-slate-700">
+                  <div className="mb-2 flex items-center gap-2 font-medium text-slate-900">
+                    <FlaskConical className="h-4 w-4" />
+                    Simulation cameras
+                  </div>
+                  <p>SimRobot records the scene's <strong>up</strong>, <strong>side</strong>, and <strong>wrist</strong> cameras at 640×480.</p>
+                  <p className="mt-1 text-xs text-slate-600">Camera placement and lens parameters come from the simulation layout.</p>
+                </div>
+              ) : (
+                <>
+                  <CameraConfiguration
+                    cameras={cameras}
+                    onCamerasChange={setCameras}
+                    releaseStreamsRef={releaseStreamsRef}
+                    readOnly
+                  />
+                  <p className="text-xs text-slate-600">
+                    These are the cameras set up for this robot. To add or change a
+                    camera, configure it on the Calibration page.
+                  </p>
+                </>
+              )}
             </div>
 
             <Collapsible className="space-y-4 group">
@@ -316,6 +379,7 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                     {TELEOP_MODE_LABELS[getTeleopMode()]}
                   </span>
                 </div>
+                {backend === "hardware" && (
                 <div className="space-y-3 pt-2 border-t border-sky-300">
                   <div className="flex items-start gap-3">
                     <Checkbox
@@ -360,6 +424,7 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                     </div>
                   </div>
                 </div>
+                )}
               </CollapsibleContent>
             </Collapsible>
             </div>

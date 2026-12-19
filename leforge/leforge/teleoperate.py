@@ -14,23 +14,35 @@
 
 import logging
 import math
+import queue
 import threading
 import time
 from typing import Any
 
 from pydantic import BaseModel
 
-from lerobot.robots.so_follower import SO101Follower, SO101FollowerConfig
 from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
 
 from .keyboard_ee import (
     TELEOP_MODE_KEYBOARD_EE,
+    TELEOP_MODE_KEYBOARD_JOINT,
     TELEOP_MODE_LEADER,
     build_keyboard_ee_pipeline,
     make_keyboard_ee_teleop,
     normalize_teleop_mode,
 )
-from .utils.config import setup_calibration_files, setup_follower_calibration_file
+from .keyboard_joint import build_keyboard_joint_pipeline, make_keyboard_joint_teleop
+from .robot_factory import (
+    ROBOT_BACKEND_HARDWARE,
+    ROBOT_BACKEND_SIM,
+    create_robot,
+    normalize_robot_backend,
+)
+from .utils.config import (
+    setup_calibration_files,
+    setup_follower_calibration_file,
+    setup_leader_calibration_file,
+)
 from .utils.devices import safe_disconnect_device
 
 logger = logging.getLogger(__name__)
@@ -41,19 +53,35 @@ teleoperation_thread: threading.Thread | None = None
 current_robot = None
 current_teleop = None
 current_teleop_mode: str = TELEOP_MODE_LEADER
+current_backend: str = ROBOT_BACKEND_HARDWARE
 # Last accepted request, so a mode switch can restart the same session.
 _last_request: "TeleoperateRequest | None" = None
 # Guards the start path; the worker owns disconnect so stop() does not race.
 _state_lock = threading.Lock()
+_session_generation = 0
+_reset_requests: queue.Queue[int | None] = queue.Queue()
+# Sim-only recovery: put the task balls back without resetting the arm.
+_ball_reset_requests: queue.Queue[bool] = queue.Queue()
+# The browser page blurs when the user switches windows; releases can be lost
+# there, leaving a key stuck down. The page asks us to clear the held-key state.
+_release_keys_requests: queue.Queue[bool] = queue.Queue()
 
 
 class TeleoperateRequest(BaseModel):
-    leader_port: str
-    follower_port: str
-    leader_config: str
-    follower_config: str
+    # Hardware fields are optional at the schema level because SimRobot has no
+    # serial follower.  The handler validates the subset each backend needs.
+    leader_port: str = ""
+    follower_port: str = ""
+    leader_config: str = ""
+    follower_config: str = ""
     ema_alpha: float | None = None  # EMA low-pass filter for jitter reduction
     teleop_mode: str = TELEOP_MODE_LEADER  # "leader" or "keyboard_ee"
+    backend: str = ROBOT_BACKEND_HARDWARE  # "hardware" or "sim"
+    sim_env: str = ""  # empty/builtin resolves to the vendored SO-101 scene
+    sim_task_id: int | None = None
+    sim_task: str = ""
+    # Interactive teleop must not freeze when the eval-oriented 400-step cap hits.
+    sim_episode_length: int = 1_000_000
 
 
 def get_joint_positions_from_robot(robot, observation: dict | None = None) -> dict[str, float]:
@@ -121,20 +149,86 @@ def _safe_disconnect(device) -> None:
     safe_disconnect_device(device, logger)
 
 
-def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=None) -> dict[str, Any]:
-    """Handle start teleoperation request.
+def _ordered_camera_names(robot) -> list[str]:
+    """Keep the SO-101 preview order stable across hardware and EnvHub."""
+    names = list(robot.cameras.keys())
+    preferred = [name for name in ("up", "side", "wrist") if name in names]
+    return preferred + sorted(set(names) - set(preferred))
 
-    Connects to both arms *synchronously* so that a connection failure (arm
-    unplugged, port busy, power off) is reported back to the caller, rather than
-    dying silently in the worker thread while the API has already claimed
-    success. Only the teleoperation loop runs in the background thread.
+
+def _validate_teleoperation_request(request: TeleoperateRequest, mode: str, backend: str) -> str | None:
+    """Return a user-facing error when the selected backend lacks inputs."""
+    if backend == ROBOT_BACKEND_HARDWARE:
+        required = {
+            "leader port": request.leader_port,
+            "follower port": request.follower_port,
+            "leader calibration": request.leader_config,
+            "follower calibration": request.follower_config,
+        }
+        if mode != TELEOP_MODE_LEADER:
+            required.pop("leader port")
+            required.pop("leader calibration")
+        missing = [name for name, value in required.items() if not value]
+        if missing:
+            return f"Hardware teleoperation requires: {', '.join(missing)}."
+        return None
+
+    if mode == TELEOP_MODE_LEADER and (not request.leader_port or not request.leader_config):
+        return "Leader teleoperation of the simulator requires a leader port and calibration."
+    return None
+
+
+def _drain_ball_reset_requests() -> None:
+    while True:
+        try:
+            _ball_reset_requests.get_nowait()
+        except queue.Empty:
+            break
+    while True:
+        try:
+            _release_keys_requests.get_nowait()
+        except queue.Empty:
+            return
+
+
+def _drain_reset_requests() -> None:
+    while True:
+        try:
+            _reset_requests.get_nowait()
+        except queue.Empty:
+            return
+
+
+def _is_current_session(session_id: int) -> bool:
+    return _session_generation == session_id
+
+
+def _clear_session_state(session_id: int) -> None:
+    """Clear globals only if this worker still owns the active session."""
+    global teleoperation_active, current_robot, current_teleop
+
+    if not _is_current_session(session_id):
+        return
+    teleoperation_active = False
+    current_robot = None
+    current_teleop = None
+
+
+def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=None) -> dict[str, Any]:
+    """Start teleoperation and wait until the selected Robot is ready.
+
+    Construction, connection and the control loop all run in the same worker.
+    Besides keeping the API synchronous about startup failures, this matters for
+    MuJoCo: offscreen render contexts are thread-affine, so the environment must
+    not be created in the request thread and later stepped from another thread.
     """
     global teleoperation_active, teleoperation_thread, current_robot, current_teleop
-    global current_teleop_mode, _last_request
+    global current_teleop_mode, current_backend, _last_request, _session_generation
 
-    from . import record as _record, rollout as _rollout
+    from . import record as _record, replay as _replay, rollout as _rollout
 
     mode = normalize_teleop_mode(request.teleop_mode)
+    backend = normalize_robot_backend(request.backend)
 
     with _state_lock:
         if teleoperation_active:
@@ -143,186 +237,270 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
             return {"success": False, "message": "Recording is currently active. Stop it first."}
         if _rollout.inference_active:
             return {"success": False, "message": "Inference is currently active. Stop it first."}
+        if _replay.replay_active:
+            return {"success": False, "message": "Dataset replay is currently active. Stop it first."}
+        if teleoperation_thread is not None and teleoperation_thread.is_alive():
+            return {"success": False, "message": "The previous teleoperation session is still stopping. Try again shortly."}
+        _session_generation += 1
+        session_id = _session_generation
+        _drain_reset_requests()
+        _drain_ball_reset_requests()
         teleoperation_active = True
 
-    robot = None
-    teleop_device = None
-    try:
-        logger.info(
-            f"Starting teleoperation (mode={mode}) with leader port: {request.leader_port}, "
-            f"follower port: {request.follower_port}"
-        )
-        logger.info(f"EMA alpha received from frontend: {request.ema_alpha}")
+    validation_error = _validate_teleoperation_request(request, mode, backend)
+    if validation_error:
+        _clear_session_state(session_id)
+        return {"success": False, "message": validation_error}
 
-        # Setup calibration files. Keyboard mode never touches the leader, so a
-        # missing/unplugged leader calibration must not block it.
-        if mode == TELEOP_MODE_KEYBOARD_EE:
-            leader_config_name = ""
-            follower_config_name = setup_follower_calibration_file(request.follower_config)
-        else:
-            leader_config_name, follower_config_name = setup_calibration_files(
-                request.leader_config, request.follower_config
-            )
+    logger.info(
+        "Starting teleoperation (backend=%s, mode=%s) with leader port: %s, follower port: %s",
+        backend,
+        mode,
+        request.leader_port,
+        request.follower_port,
+    )
+    logger.info("EMA alpha received from frontend: %s", request.ema_alpha)
 
-        # Create robot and teleop configs
-        # EMA lives in the robot's send_action, one implementation shared with
-        # recording and rollout; /update-ema reaches it through current_robot.
-        robot_config = SO101FollowerConfig(
-            port=request.follower_port,
-            id=follower_config_name,
-            ema_alpha=request.ema_alpha,
-        )
-        logger.info(f"Robot config created (EMA alpha={request.ema_alpha})")
+    startup_done = threading.Event()
+    startup_result: dict[str, Any] = {}
 
-        # Connect synchronously. If either device fails to connect, clean up the
-        # other (so its serial port is released) and report the error — do NOT
-        # leave the caller thinking teleoperation started.
-        logger.info("Initializing robot and teleop device...")
-        robot = SO101Follower(robot_config)
-        if mode == TELEOP_MODE_KEYBOARD_EE:
-            teleop_device = make_keyboard_ee_teleop()
-        else:
-            teleop_device = SO101Leader(
-                SO101LeaderConfig(port=request.leader_port, id=leader_config_name)
-            )
+    def teleoperation_worker():
+        global teleoperation_active, current_robot, current_teleop
+        global current_teleop_mode, current_backend
 
-        # Connect each arm separately so the error names which one failed and
-        # tells the user what to do, instead of a generic "failed to start".
-        logger.info("Connecting to follower arm...")
+        robot = None
+        teleop_device = None
         try:
-            robot.bus.connect()
-        except Exception as e:
-            raise RuntimeError(
-                f"Could not connect to the follower arm on {request.follower_port}. "
-                "Make sure it's plugged in and powered on, then try again."
-            ) from e
-
-        if mode == TELEOP_MODE_KEYBOARD_EE:
-            logger.info("Starting keyboard listener...")
-            teleop_device.connect()
-            if not teleop_device.is_connected:
-                raise RuntimeError(
-                    "Keyboard teleoperation is unavailable: pynput needs an X11/Windows/macOS "
-                    "desktop session (it cannot capture keys on Wayland or headless machines)."
+            # Simulation never requires follower calibration. A physical leader
+            # can still drive it, so only that device needs calibration setup.
+            if backend == ROBOT_BACKEND_SIM:
+                follower_config_name = ""
+                leader_config_name = (
+                    setup_leader_calibration_file(request.leader_config)
+                    if mode == TELEOP_MODE_LEADER
+                    else ""
                 )
-        else:
-            logger.info("Connecting to leader arm...")
+            elif mode != TELEOP_MODE_LEADER:
+                leader_config_name = ""
+                follower_config_name = setup_follower_calibration_file(request.follower_config)
+            else:
+                leader_config_name, follower_config_name = setup_calibration_files(
+                    request.leader_config, request.follower_config
+                )
+
+            logger.info("Initializing Robot backend %s...", backend)
+            robot = create_robot(
+                backend=backend,
+                follower_port=request.follower_port,
+                follower_config_name=follower_config_name,
+                ema_alpha=request.ema_alpha,
+                sim_env=request.sim_env,
+                sim_task_id=request.sim_task_id,
+                sim_task=request.sim_task,
+                sim_episode_length=request.sim_episode_length,
+            )
+            if mode == TELEOP_MODE_KEYBOARD_EE:
+                teleop_device = make_keyboard_ee_teleop()
+            elif mode == TELEOP_MODE_KEYBOARD_JOINT:
+                teleop_device = make_keyboard_joint_teleop()
+            else:
+                teleop_device = SO101Leader(
+                    SO101LeaderConfig(port=request.leader_port, id=leader_config_name)
+                )
+
+            logger.info("Connecting Robot backend %s...", backend)
             try:
-                teleop_device.bus.connect()
+                robot.connect()
             except Exception as e:
+                if backend == ROBOT_BACKEND_SIM:
+                    raise RuntimeError(f"Could not start the simulation environment: {e}") from e
                 raise RuntimeError(
-                    f"Could not connect to the leader arm on {request.leader_port}. "
+                    f"Could not connect to the follower arm on {request.follower_port}. "
                     "Make sure it's plugged in and powered on, then try again."
                 ) from e
 
-        # Write calibration to motors' memory
-        logger.info("Writing calibration to motors...")
-        robot.bus.write_calibration(robot.calibration)
-        if mode != TELEOP_MODE_KEYBOARD_EE:
-            teleop_device.bus.write_calibration(teleop_device.calibration)
+            if mode in (TELEOP_MODE_KEYBOARD_EE, TELEOP_MODE_KEYBOARD_JOINT):
+                logger.info("Starting keyboard listener...")
+                teleop_device.connect()
+                if not teleop_device.is_connected:
+                    raise RuntimeError(
+                        "Keyboard teleoperation is unavailable: pynput needs an X11/Windows/macOS "
+                        "desktop session (it cannot capture keys on Wayland or headless machines)."
+                    )
+            else:
+                logger.info("Connecting to leader arm...")
+                try:
+                    teleop_device.bus.connect()
+                except Exception as e:
+                    raise RuntimeError(
+                        f"Could not connect to the leader arm on {request.leader_port}. "
+                        "Make sure it's plugged in and powered on, then try again."
+                    ) from e
+                teleop_device.bus.write_calibration(teleop_device.calibration)
+                teleop_device.configure()
 
-        # Connect cameras and configure motors
-        logger.info("Connecting cameras and configuring motors...")
-        for cam in robot.cameras.values():
-            cam.connect()
-        robot.configure()
-        teleop_device.configure()
+            keyboard_pipeline = None
+            if mode == TELEOP_MODE_KEYBOARD_EE:
+                logger.info("Building keyboard -> IK pipeline...")
+                keyboard_pipeline = build_keyboard_ee_pipeline(robot)
+            elif mode == TELEOP_MODE_KEYBOARD_JOINT:
+                logger.info("Building keyboard -> joint pipeline...")
+                keyboard_pipeline = build_keyboard_joint_pipeline(robot)
 
-        # Keyboard deltas need the FK/IK chain; the leader already speaks joints.
-        keyboard_pipeline = None
-        if mode == TELEOP_MODE_KEYBOARD_EE:
-            logger.info("Building keyboard -> IK pipeline...")
-            keyboard_pipeline = build_keyboard_ee_pipeline(robot)
+            current_robot = robot
+            current_teleop = teleop_device
+            current_teleop_mode = mode
+            current_backend = backend
+            startup_result.update(
+                success=True,
+                cameras=_ordered_camera_names(robot),
+            )
+            startup_done.set()
+            logger.info("Robot backend %s is ready", backend)
 
-        logger.info("Successfully connected to both devices")
+            def reset_sim_episode(seed: int | None = None) -> None:
+                robot.start_episode(seed=seed)
+                reset_pipeline = getattr(keyboard_pipeline, "reset", None)
+                if callable(reset_pipeline):
+                    reset_pipeline()
+                logger.info("SimRobot teleoperation episode reset (seed=%s)", seed)
 
-        current_robot = robot
-        current_teleop = teleop_device
-        current_teleop_mode = mode
+        except Exception as e:
+            _safe_disconnect(robot)
+            _safe_disconnect(teleop_device)
+            _clear_session_state(session_id)
+            startup_result.update(success=False, message=str(e))
+            startup_done.set()
+            logger.error("Failed to start teleoperation: %s", e)
+            return
 
-        # Stream the arms in the background; the worker owns disconnect so stop()
-        # does not race the serial bus from the request thread.
-        def teleoperation_worker():
-            global teleoperation_active, current_robot, current_teleop
+        try:
+            last_broadcast_time = 0
+            broadcast_interval = 0.05  # 20 FPS
+            # Simulation advances at its configured control rate; keyboard mode
+            # also reads the follower every iteration for IK.
+            loop_period = 1.0 / 30 if backend == ROBOT_BACKEND_SIM or keyboard_pipeline is not None else 0.0
 
-            logger.info("Starting teleoperation loop...")
-            try:
-                last_broadcast_time = 0
-                broadcast_interval = 0.05  # 20 FPS
-                # Keyboard mode reads the follower every iteration for IK, so cap
-                # it at the control rate instead of spinning the serial bus.
-                loop_period = 1.0 / 30 if keyboard_pipeline is not None else 0.0
+            while teleoperation_active and _is_current_session(session_id):
+                loop_start = time.perf_counter()
 
-                while teleoperation_active:
-                    loop_start = time.perf_counter()
+                try:
+                    _release_keys_requests.get_nowait()
+                except queue.Empty:
+                    pass
+                else:
+                    pressed = getattr(teleop_device, "current_pressed", None)
+                    if isinstance(pressed, dict):
+                        pressed.clear()
+                        logger.info("Held keys cleared (page lost focus)")
 
-                    if keyboard_pipeline is not None:
-                        obs = robot.get_observation()
-                        action = keyboard_pipeline((teleop_device.get_action(), obs))
+                if backend == ROBOT_BACKEND_SIM:
+                    try:
+                        _ball_reset_requests.get_nowait()
+                    except queue.Empty:
+                        pass
                     else:
-                        obs = None
-                        action = teleop_device.get_action()
-
-                    robot.send_action(action)
-
-                    current_time = time.time()
-                    if current_time - last_broadcast_time >= broadcast_interval:
                         try:
-                            joint_positions = get_joint_positions_from_robot(robot, observation=obs)
-                            joint_data = {
-                                "type": "joint_update",
-                                "joints": joint_positions,
-                                "timestamp": current_time,
-                            }
-                            if websocket_manager and websocket_manager.active_connections:
-                                websocket_manager.broadcast_joint_data_sync(joint_data)
-                            last_broadcast_time = current_time
+                            reset_balls = getattr(robot, "reset_balls", None)
+                            if callable(reset_balls):
+                                reset_balls()
+                                logger.info("SimRobot task balls respawned")
                         except Exception as e:
-                            logger.error(f"Error broadcasting joint data: {e}")
+                            logger.warning("SimRobot ball recovery failed: %s", e)
+                        continue
+                    try:
+                        seed = _reset_requests.get_nowait()
+                    except queue.Empty:
+                        seed = ...
+                    if seed is not ...:
+                        try:
+                            reset_sim_episode(seed)
+                        except Exception as e:
+                            logger.warning("SimRobot teleoperation reset failed: %s", e)
+                        continue
+                    if robot.episode_ended:
+                        try:
+                            reset_sim_episode()
+                            logger.info("SimRobot episode ended; interactive session auto-reset")
+                        except Exception as e:
+                            logger.warning("SimRobot automatic reset failed: %s", e)
+                        continue
 
-                    if loop_period:
-                        remaining = loop_period - (time.perf_counter() - loop_start)
-                        if remaining > 0:
-                            time.sleep(remaining)
-                    else:
-                        time.sleep(0.001)
-            except Exception as e:
-                logger.error(f"Error during teleoperation loop: {e}")
-            finally:
-                _safe_disconnect(robot)
-                _safe_disconnect(teleop_device)
-                logger.info("Teleoperation stopped")
-                teleoperation_active = False
-                current_robot = None
-                current_teleop = None
+                if keyboard_pipeline is not None:
+                    obs = robot.get_observation()
+                    action = keyboard_pipeline((teleop_device.get_action(), obs))
+                else:
+                    obs = None
+                    action = teleop_device.get_action()
 
+                robot.send_action(action)
+
+                current_time = time.time()
+                if current_time - last_broadcast_time >= broadcast_interval:
+                    try:
+                        joint_positions = get_joint_positions_from_robot(robot, observation=obs)
+                        joint_data = {
+                            "type": "joint_update",
+                            "joints": joint_positions,
+                            "timestamp": current_time,
+                        }
+                        if websocket_manager and websocket_manager.active_connections:
+                            websocket_manager.broadcast_joint_data_sync(joint_data)
+                        last_broadcast_time = current_time
+                    except Exception as e:
+                        logger.error("Error broadcasting joint data: %s", e)
+
+                if loop_period:
+                    remaining = loop_period - (time.perf_counter() - loop_start)
+                    if remaining > 0:
+                        time.sleep(remaining)
+                else:
+                    time.sleep(0.001)
+        except Exception as e:
+            logger.error("Error during teleoperation loop: %s", e)
+        finally:
+            _safe_disconnect(robot)
+            _safe_disconnect(teleop_device)
+            logger.info("Teleoperation stopped")
+            _clear_session_state(session_id)
+
+    try:
         teleoperation_thread = threading.Thread(
             target=teleoperation_worker, name="teleoperation-worker", daemon=True
         )
         teleoperation_thread.start()
+    except Exception as e:
+        _clear_session_state(session_id)
+        return {"success": False, "message": f"Could not start teleoperation worker: {e}"}
 
-        _last_request = request.model_copy(update={"teleop_mode": mode})
-
+    if not startup_done.wait(timeout=60.0):
+        teleoperation_active = False
+        worker = teleoperation_thread
+        if worker is not None:
+            worker.join(timeout=5.0)
+        _clear_session_state(session_id)
         return {
-            "success": True,
-            "message": "Teleoperation started successfully",
-            "leader_port": request.leader_port,
-            "follower_port": request.follower_port,
-            "teleop_mode": mode,
+            "success": False,
+            "message": "Teleoperation startup timed out. Check the device or simulation logs and try again.",
         }
 
-    except Exception as e:
-        # Connection (or setup) failed before the loop started: release any
-        # device that did open, reset state, and surface the error.
-        _safe_disconnect(robot)
-        _safe_disconnect(teleop_device)
-        teleoperation_active = False
-        current_robot = None
-        current_teleop = None
-        logger.error(f"Failed to start teleoperation: {e}")
-        # str(e) is already a user-facing message for the connection failures
-        # raised above; the toast title supplies the "error starting" context.
-        return {"success": False, "message": str(e)}
+    if not startup_result.get("success"):
+        return {
+            "success": False,
+            "message": startup_result.get("message", "Teleoperation failed to start."),
+        }
+
+    _last_request = request.model_copy(update={"teleop_mode": mode, "backend": backend})
+
+    return {
+        "success": True,
+        "message": "Teleoperation started successfully",
+        "leader_port": request.leader_port,
+        "follower_port": request.follower_port,
+        "teleop_mode": mode,
+        "backend": backend,
+        "cameras": startup_result.get("cameras", []),
+    }
 
 
 def handle_stop_teleoperation() -> dict[str, Any]:
@@ -334,32 +512,108 @@ def handle_stop_teleoperation() -> dict[str, Any]:
     """
     global teleoperation_active, teleoperation_thread
 
-    if not teleoperation_active:
-        return {"success": False, "message": "No teleoperation session is active"}
+    with _state_lock:
+        worker = teleoperation_thread
+        if not teleoperation_active and not (worker is not None and worker.is_alive()):
+            return {"success": False, "message": "No teleoperation session is active"}
+        session_id = _session_generation
+        teleoperation_active = False
 
     logger.info("Stop teleoperation triggered from web interface")
-    teleoperation_active = False
-
-    worker = teleoperation_thread
     if worker is not None and worker.is_alive():
         worker.join(timeout=5.0)
         if worker.is_alive():
             logger.warning("Teleoperation worker did not exit within 5s")
-    teleoperation_thread = None
+            return {
+                "success": False,
+                "status_code": 409,
+                "message": "Teleoperation is still stopping. Wait a moment and retry.",
+            }
 
+    with _state_lock:
+        if _is_current_session(session_id):
+            teleoperation_thread = None
     return {"success": True, "message": "Teleoperation stopped successfully"}
 
 
 def handle_teleoperation_status() -> dict[str, Any]:
-    """Handle teleoperation status request"""
+    """Handle teleoperation status request."""
+    cameras = _ordered_camera_names(current_robot) if current_robot is not None else []
     return {
         "teleoperation_active": teleoperation_active,
         "teleop_mode": current_teleop_mode,
+        "backend": current_backend,
+        "cameras": cameras,
         "available_controls": {
             "stop_teleoperation": teleoperation_active,
         },
         "message": "Teleoperation status retrieved successfully",
     }
+
+
+def teleoperation_camera_feed_frames(cam_key: str, fps: float = 15.0):
+    """Yield MJPEG frames from a SimRobot camera during teleoperation.
+
+    ``SimRobot.get_observation()`` returns the latest rendered frames without
+    advancing physics, so preview remains a passive observer of the control
+    loop. Hardware previews continue to use their existing browser-camera path.
+    """
+    import cv2
+
+    interval = 1.0 / fps
+    while teleoperation_active:
+        robot = current_robot
+        if robot is None or current_backend != ROBOT_BACKEND_SIM:
+            break
+        if cam_key not in robot.cameras:
+            break
+        try:
+            frame = robot.get_observation().get(cam_key)
+            if frame is None:
+                time.sleep(interval)
+                continue
+            bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            ok, buf = cv2.imencode(".jpg", bgr)
+            if not ok:
+                time.sleep(interval)
+                continue
+            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + buf.tobytes() + b"\r\n"
+        except Exception as e:
+            logger.warning("teleoperation camera-feed %s: %s", cam_key, e)
+            break
+        time.sleep(interval)
+
+
+class ResetTeleoperationRequest(BaseModel):
+    seed: int | None = None
+
+
+def handle_release_keys() -> dict[str, Any]:
+    """Clear held keys after the page loses focus (stuck key recovery)."""
+    if not teleoperation_active or current_teleop is None:
+        return {"success": False, "message": "No active teleoperation session"}
+    _release_keys_requests.put(True)
+    return {"success": True, "message": "Held keys cleared"}
+
+
+def handle_reset_ball() -> dict[str, Any]:
+    """Recover balls knocked off the table without resetting the arm."""
+    if not teleoperation_active or current_robot is None:
+        return {"success": False, "message": "No active teleoperation session"}
+    if current_backend != ROBOT_BACKEND_SIM:
+        return {"success": False, "message": "Ball recovery is only available in simulation"}
+    _ball_reset_requests.put(True)
+    return {"success": True, "message": "Ball recovery requested"}
+
+
+def handle_reset_teleoperation(request: ResetTeleoperationRequest) -> dict[str, Any]:
+    """Request a SimRobot episode reset on the teleoperation worker thread."""
+    if not teleoperation_active or current_robot is None:
+        return {"success": False, "message": "No active teleoperation session"}
+    if current_backend != ROBOT_BACKEND_SIM:
+        return {"success": False, "message": "Episode reset is only available for SimRobot"}
+    _reset_requests.put(request.seed)
+    return {"success": True, "message": "Simulation reset requested", "seed": request.seed}
 
 
 class SetTeleopModeRequest(BaseModel):
@@ -428,8 +682,16 @@ def handle_update_ema(request: UpdateEmaRequest) -> dict[str, Any]:
     if not teleoperation_active or current_robot is None:
         return {"success": False, "message": "No active teleoperation session"}
 
+    if current_backend == ROBOT_BACKEND_SIM:
+        logger.info("EMA alpha %s ignored for SimRobot", request.ema_alpha)
+        return {
+            "success": True,
+            "ema_alpha": request.ema_alpha,
+            "message": "SimRobot does not use hardware EMA; the environment's action smoothing remains unchanged.",
+        }
+
     current_robot.set_ema_alpha(request.ema_alpha)
-    logger.info(f"EMA alpha updated to {request.ema_alpha}")
+    logger.info("EMA alpha updated to %s", request.ema_alpha)
     return {"success": True, "ema_alpha": request.ema_alpha}
 
 

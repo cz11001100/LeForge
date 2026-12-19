@@ -13,7 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Loader2 } from "lucide-react";
+import { Loader2, Play, Square } from "lucide-react";
 import {
   LineChart,
   Line,
@@ -31,6 +31,11 @@ import {
   getDatasetVideoWindow,
   DatasetEpisodesInfo,
   EpisodeSeries,
+  ReplayStatus,
+  getReplayStatus,
+  replayCameraUrl,
+  startReplay,
+  stopReplay,
 } from "@/lib/replayApi";
 
 const JOINT_COLORS = ["#22d3ee", "#a78bfa", "#f472b6", "#facc15", "#4ade80", "#fb923c"];
@@ -49,6 +54,9 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
   const [series, setSeries] = useState<EpisodeSeries | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [replayStatus, setReplayStatus] = useState<ReplayStatus | null>(null);
+  const [replayLoading, setReplayLoading] = useState(false);
+  const [replayError, setReplayError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const windowRef = useRef<{ from: number; to: number }>({ from: 0, to: 0 });
 
@@ -101,6 +109,61 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
     return () => controller.abort();
   }, [open, repoId, episode, camera, baseUrl, fetchWithHeaders]);
 
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const next = await getReplayStatus(baseUrl, fetchWithHeaders);
+        if (!cancelled) setReplayStatus(next);
+      } catch {
+        /* dataset viewing still works if replay is unavailable */
+      }
+    };
+    void poll();
+    const id = setInterval(poll, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [open, baseUrl, fetchWithHeaders]);
+
+  const handleStartReplay = async () => {
+    if (episode == null) return;
+    setReplayLoading(true);
+    setReplayError(null);
+    try {
+      await startReplay(baseUrl, fetchWithHeaders, {
+        repo_id: repoId,
+        episode,
+        backend: "sim",
+        sim_task: info?.episodes.find((e) => e.episode_index === episode)?.tasks[0] ?? "",
+      });
+      setReplayStatus(await getReplayStatus(baseUrl, fetchWithHeaders));
+    } catch (e) {
+      setReplayError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReplayLoading(false);
+    }
+  };
+
+  const handleStopReplay = async () => {
+    setReplayLoading(true);
+    try {
+      await stopReplay(baseUrl, fetchWithHeaders);
+      setReplayStatus(await getReplayStatus(baseUrl, fetchWithHeaders));
+    } catch (e) {
+      setReplayError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReplayLoading(false);
+    }
+  };
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next && replayStatus?.replay_active) void stopReplay(baseUrl, fetchWithHeaders);
+    onOpenChange(next);
+  };
+
   const onTimeUpdate = () => {
     const v = videoRef.current;
     const { from, to } = windowRef.current;
@@ -124,13 +187,46 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
   const shortCam = (c: string) => c.replace("observation.images.", "");
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="bg-sky-100 border-sky-200 text-slate-900 sm:max-w-[960px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-slate-900 text-center text-xl font-bold">
             数据集可视化 Dataset Viewer · {repoId}
           </DialogTitle>
         </DialogHeader>
+
+        <div className="rounded-lg border border-sky-300 bg-sky-50 p-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div>
+              <div className="text-sm font-semibold text-slate-900">SimRobot replay</div>
+              <div className="text-xs text-slate-600">Replay this episode's actions in the SO-101 MuJoCo scene.</div>
+            </div>
+            <div className="ml-auto">
+              {replayStatus?.replay_active ? (
+                <Button variant="destructive" size="sm" onClick={handleStopReplay} disabled={replayLoading}>
+                  <Square className="mr-1 h-3.5 w-3.5" />
+                  Stop replay
+                </Button>
+              ) : (
+                <Button size="sm" onClick={handleStartReplay} disabled={episode == null || replayLoading}>
+                  {replayLoading ? <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" /> : <Play className="mr-1 h-3.5 w-3.5" />}
+                  Replay in simulation
+                </Button>
+              )}
+            </div>
+          </div>
+          {replayError && <div className="mt-2 text-xs text-red-700">{replayError}</div>}
+          {replayStatus?.replay_active && (
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {(replayStatus.camera_names ?? ["up", "side", "wrist"]).map((name) => (
+                <div key={name} className="overflow-hidden rounded border border-sky-300 bg-sky-100">
+                  <img src={replayCameraUrl(baseUrl, name)} alt={`${name} replay`} className="aspect-[4/3] w-full object-cover" />
+                  <div className="px-2 py-1 text-xs text-slate-700">{name}</div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
 
         {loading && (
           <div className="flex items-center justify-center gap-2 py-10 text-slate-600">

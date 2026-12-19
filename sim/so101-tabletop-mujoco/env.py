@@ -80,6 +80,13 @@ LIFT_SUCCESS = 0.05
 GRASP_ASSIST_DISTANCE = 0.026
 GRASP_ASSIST_RELEASE = 60.0
 GRASP_ASSIST_LIFT_DEG = 10.0
+
+# Contact with a stiff jaw can fling the 30 g task ball at several m/s (and in
+# pathological cases blow the solver up). Capping its velocity keeps the ball
+# on the table and the cameras usable; it is far above anything a human grasp
+# produces. A non-finite state is restored to the episode's ball pose.
+MAX_BALL_SPEED = 1.5
+MAX_BALL_ANGULAR = 30.0
 # User frame: x=0 at the base right edge, y=0 at the base front edge, +x right,
 # +y forward. MuJoCo: X = y + BASE_FRONT_X, Y = -x + BASE_RIGHT_Y.
 BASE_FRONT_X = 0.083
@@ -424,6 +431,23 @@ class _World:
             model.cam_pos[camera] = self.cam_pos0[camera] + rng.uniform(-pos_range, pos_range)
         self._randomize_balls(rng)
         self._randomize_appearance(rng)
+        mujoco.mj_forward(model, data)
+        self.ball_respawn_qpos = {
+            name: data.qpos[adr : adr + 7].copy()
+            for name, body in self.ball_bodies.items()
+            if (adr := self._free_qadr(body)) is not None
+        }
+
+    def reset_balls(self) -> None:
+        """Put the task balls back where this episode started, velocities zero."""
+        model, data = self.model, self.data
+        for name, body in self.ball_bodies.items():
+            adr = self._free_qadr(body)
+            pose = self.ball_respawn_qpos.get(name)
+            if adr is None or pose is None:
+                continue
+            data.qpos[adr : adr + 7] = pose
+            data.qvel[adr : adr + 6] = 0.0
         mujoco.mj_forward(model, data)
 
     def _place(self, noise: _BodyNoise, rng: np.random.Generator) -> None:
@@ -802,11 +826,48 @@ class SO101Env(gym.Env):
         self._grasp_assist_attach_step = self._steps
         data.ctrl[world.actuators[5]] = world.lo[5]
 
+    def _clamp_ball_state(self, world: _World) -> None:
+        """Keep a stiff contact from launching or exploding a task ball."""
+        restored = False
+        for name, body in world.ball_bodies.items():
+            adr = world._free_qadr(body)
+            if adr is None:
+                continue
+            v = world.data.qvel[adr : adr + 3]
+            w = world.data.qvel[adr + 3 : adr + 6]
+            q = world.data.qpos[adr : adr + 7]
+            pose_bad = (
+                not np.isfinite(q).all()
+                or abs(float(q[0])) > 3.0
+                or abs(float(q[1])) > 3.0
+                or float(q[2]) < -1.0
+                or float(q[2]) > 3.0
+            )
+            if not (np.isfinite(v).all() and np.isfinite(w).all()) or pose_bad:
+                pose = world.ball_respawn_qpos.get(name)
+                if pose is not None:
+                    world.data.qpos[adr : adr + 7] = pose
+                    world.data.qvel[adr : adr + 6] = 0.0
+                    restored = True
+                continue
+            speed = float(np.linalg.norm(v))
+            if speed > MAX_BALL_SPEED:
+                world.data.qvel[adr : adr + 3] = v * (MAX_BALL_SPEED / speed)
+            rate = float(np.linalg.norm(w))
+            if rate > MAX_BALL_ANGULAR:
+                world.data.qvel[adr + 3 : adr + 6] = w * (MAX_BALL_ANGULAR / rate)
+        if restored:
+            mujoco.mj_forward(world.model, world.data)
+
     def _obs(self, world: _World) -> dict[str, Any]:
         return {
             "agent_pos": world.joint_state(),
             "pixels": {key: world.render(camera) for key, camera in self.cameras.items()},
         }
+
+    def reset_balls(self) -> None:
+        """Restore the task balls to this episode's starting poses (no arm reset)."""
+        self._ensure_world().reset_balls()
 
     def reset(self, seed: int | None = None, **kwargs) -> tuple[dict[str, Any], dict[str, Any]]:
         """Restore the scene's XML state and apply the seeded randomization."""
@@ -873,6 +934,7 @@ class SO101Env(gym.Env):
             action[5] = 0.0
         world.data.ctrl[world.actuators] = world.to_ctrl(action)
         mujoco.mj_step(world.model, world.data, nstep=world.substeps)
+        self._clamp_ball_state(world)
         self._steps += 1
         self._update_metrics(world)
         self._update_grasp_metrics(world, policy_gripper)

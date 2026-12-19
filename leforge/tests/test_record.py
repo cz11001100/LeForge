@@ -39,6 +39,26 @@ def test_recording_status_handler_exposes_state_fields() -> None:
     assert "available_controls" in result
 
 
+def test_recording_status_exposes_sim_cameras_before_robot_connects(monkeypatch) -> None:
+    import leforge.record as record
+
+    config = record.RecordingRequest(
+        backend="sim",
+        teleop_mode="keyboard_ee",
+        dataset_repo_id="user/sim_dataset",
+        single_task="pick up the red ball",
+    )
+    monkeypatch.setattr(record, "recording_active", True)
+    monkeypatch.setattr(record, "recording_config", config)
+    monkeypatch.setattr(record, "current_robot", None)
+    monkeypatch.setattr(record, "current_phase", "preparing")
+
+    status = record.handle_recording_status()
+
+    assert status["backend"] == "sim"
+    assert status["cameras"] == ["up", "side", "wrist"]
+
+
 def test_handle_stop_recording_when_idle_returns_dict(tmp_lerobot_home) -> None:
     from leforge.record import handle_stop_recording
 
@@ -68,6 +88,110 @@ def test_create_record_config_pins_dshow_on_windows(monkeypatch: pytest.MonkeyPa
 
     config = record.create_record_config(request)
     assert config.robot.cameras["wrist"].backend == Cv2Backends.DSHOW
+
+
+def test_create_record_config_sim_keyboard_uses_sim_robot() -> None:
+    import leforge.record as record
+
+    request = record.RecordingRequest(
+        backend="sim",
+        teleop_mode="keyboard_ee",
+        sim_task="grasp the blue ball",
+        dataset_repo_id="user/sim_dataset",
+        single_task="pick up the red ball",
+        num_episodes=1,
+        episode_time_s=20,
+        reset_time_s=1,
+        cameras={},
+    )
+
+    config = record.create_record_config(request)
+
+    assert config.robot.type == "sim"
+    assert config.robot.env.type == "envhub"
+    assert config.robot.env.make_env_kwargs["instruction"] == "grasp the blue ball"
+    assert config.robot.env.make_env_kwargs["cameras"] == {"up": "top", "side": "front", "wrist": "wrist_cam"}
+    assert config.robot.env.make_env_kwargs["episode_length"] == 601
+    assert config.teleop.type == "keyboard_ee"
+    assert config.dataset.num_episodes == 1
+    assert config.dataset.rgb_encoder.vcodec == "h264"
+
+
+def test_create_record_config_sim_keyboard_joint_uses_direct_joint_teleop() -> None:
+    import leforge.record as record
+
+    request = record.RecordingRequest(
+        backend="sim",
+        teleop_mode="keyboard_joint",
+        dataset_repo_id="user/sim_joint_dataset",
+        single_task="grasp the red ball",
+        num_episodes=1,
+    )
+
+    config = record.create_record_config(request)
+
+    assert config.robot.type == "sim"
+    assert config.teleop.type == "keyboard_joint"
+
+
+def test_create_record_config_sim_leader_needs_only_leader_calibration(monkeypatch) -> None:
+    import leforge.record as record
+
+    calibrated: list[str] = []
+    monkeypatch.setattr(
+        record,
+        "setup_leader_calibration_file",
+        lambda name: calibrated.append(name) or "leader",
+    )
+
+    def _unexpected(*args, **kwargs):
+        raise AssertionError("simulation recording must not require follower calibration")
+
+    monkeypatch.setattr(record, "setup_calibration_files", _unexpected)
+    monkeypatch.setattr(record, "setup_follower_calibration_file", _unexpected)
+
+    request = record.RecordingRequest(
+        backend="sim",
+        teleop_mode="leader",
+        leader_port="COM_LEADER",
+        leader_config="leader.json",
+        dataset_repo_id="user/sim_leader_dataset",
+        single_task="pick up the red ball",
+    )
+
+    config = record.create_record_config(request)
+
+    assert config.robot.type == "sim"
+    assert config.teleop.id == "leader"
+    assert calibrated == ["leader.json"]
+
+
+def test_camera_feed_frames_reads_sim_robot_observations(monkeypatch) -> None:
+    import leforge.record as record
+    import numpy as np
+
+    class _Robot:
+        cameras = {"up": "observation.images.up"}
+
+        def get_observation(self) -> dict:
+            return {"up": np.zeros((8, 8, 3), dtype=np.uint8)}
+
+    monkeypatch.setattr(record, "recording_active", True)
+    monkeypatch.setattr(record, "current_robot", _Robot())
+
+    frame = next(record.camera_feed_frames("up", fps=1))
+
+    assert frame.startswith(b"--frame")
+    assert b"Content-Type: image/jpeg" in frame
+
+
+def test_harden_camera_reads_skips_sim_robot_cameras() -> None:
+    from leforge.record import _harden_camera_reads
+
+    class _Robot:
+        cameras = {"up": "observation.images.up", "side": "observation.images.side"}
+
+    _harden_camera_reads(_Robot())
 
 
 def test_build_camera_configs_uses_default_backend_when_unset() -> None:

@@ -5,18 +5,23 @@
  * page is where the user switches it; the choice survives reloads and is sent
  * with every start request so the two flows stay in sync.
  */
-export type TeleopMode = "leader" | "keyboard_ee";
+export type TeleopMode = "leader" | "keyboard_joint" | "keyboard_ee" | "sim_expert";
 
 const STORAGE_KEY = "leforge.teleopMode";
 
 export const TELEOP_MODE_LABELS: Record<TeleopMode, string> = {
   leader: "Leader arm",
+  keyboard_joint: "Keyboard (Joint)",
   keyboard_ee: "Keyboard (EE)",
+  sim_expert: "Sim expert",
 };
 
 export const getTeleopMode = (): TeleopMode => {
   try {
-    return localStorage.getItem(STORAGE_KEY) === "keyboard_ee" ? "keyboard_ee" : "leader";
+    const stored = localStorage.getItem(STORAGE_KEY);
+    return stored === "keyboard_ee" || stored === "keyboard_joint" || stored === "sim_expert"
+      ? stored
+      : "leader";
   } catch {
     return "leader";
   }

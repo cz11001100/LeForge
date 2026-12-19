@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Bot, Settings, Trash2 } from "lucide-react";
+import { Bot, FlaskConical, Settings, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -26,6 +26,7 @@ interface RobotTileProps {
   onCreateNew: (name: string) => Promise<boolean>;
   onConfigure: (name: string) => void;
   onTeleop: (robot: RobotRecord) => void;
+  onSimTeleop: () => void;
   onDelete: (name: string) => void;
 }
 
@@ -38,6 +39,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
   onCreateNew,
   onConfigure,
   onTeleop,
+  onSimTeleop,
   onDelete,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -117,6 +119,20 @@ const RobotTile: React.FC<RobotTileProps> = ({
             )}
           </Tooltip>
         )}
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              onClick={onSimTeleop}
+              variant="outline"
+              className="shrink-0 border-sky-300 bg-sky-50 text-slate-800 hover:bg-sky-200"
+            >
+              <FlaskConical className="mr-1.5 h-4 w-4" />
+              Simulation
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>Use the same teleop controls with the SO-101 MuJoCo backend.</TooltipContent>
+        </Tooltip>
       </div>
 
       {robot && (
