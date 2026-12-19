@@ -9,7 +9,7 @@
 # torchcodec，视频解码统一走 PyAV（详见 install.ps1）。
 
 $Root = $PSScriptRoot
-$Venv = Join-Path $Root "lerobot-env"
+$Venv = Join-Path $Root "leforge-env"
 $Py   = Join-Path $Venv "Scripts\python.exe"
 
 if (-not (Test-Path $Py)) {

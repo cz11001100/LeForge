@@ -61,6 +61,9 @@ class PushModelRequest(BaseModel):
     # Optional per-request write token (the UI prompts when the machine has no
     # cached HF login). Never logged or persisted.
     token: str = ""
+    # Never create a public model repo by accident. Only affects creation;
+    # re-pushing to an existing repo leaves its current visibility untouched.
+    private: bool = True
 
 
 def push_status() -> dict[str, Any]:
@@ -106,12 +109,14 @@ def _local_dir_for(job_id: str, step: int | None) -> tuple[Path | None, str]:
     return None, f"本地没有这个 checkpoint：{path}（先点下载把 checkpoint 导到本地，再上传）"
 
 
-def _run(job_id: str, local_dir: Path, repo_id: str, token: str = "") -> None:
+def _run(
+    job_id: str, local_dir: Path, repo_id: str, token: str = "", private: bool = True
+) -> None:
     try:
         from huggingface_hub import HfApi
 
         api = HfApi(token=token or None)
-        api.create_repo(repo_id=repo_id, repo_type="model", exist_ok=True)
+        api.create_repo(repo_id=repo_id, repo_type="model", exist_ok=True, private=private)
         api.upload_folder(folder_path=str(local_dir), repo_id=repo_id, repo_type="model")
         with _lock:
             _state.setdefault("by_job", {})[job_id] = repo_id
@@ -305,7 +310,14 @@ def _remote_ckpt_dir(job_id: str, step: int | None) -> tuple[str | None, str, di
     return str(chosen.ref), "", kwargs
 
 
-def _run_remote(job_id: str, connect_kwargs: dict, remote_dir: str, repo_id: str, token: str) -> None:
+def _run_remote(
+    job_id: str,
+    connect_kwargs: dict,
+    remote_dir: str,
+    repo_id: str,
+    token: str,
+    private: bool = True,
+) -> None:
     """Upload straight from the pod to the Hub — no 1.2 GB local round-trip."""
     try:
         import paramiko
@@ -321,10 +333,10 @@ def _run_remote(job_id: str, connect_kwargs: dict, remote_dir: str, repo_id: str
                 "import sys\n"
                 "from huggingface_hub import HfApi\n"
                 "api = HfApi(token=%r)\n"
-                "api.create_repo(repo_id=%r, repo_type='model', exist_ok=True)\n"
+                "api.create_repo(repo_id=%r, repo_type='model', exist_ok=True, private=%r)\n"
                 "api.upload_folder(folder_path=%r, repo_id=%r, repo_type='model')\n"
                 "print('LEFORGE_UPLOAD_OK')\n"
-            ) % (token, repo_id, remote_dir, repo_id)
+            ) % (token, repo_id, private, remote_dir, repo_id)
             _stdin, stdout, stderr = api.exec_command(f"{python} -", timeout=3600)
             _stdin.write(script)
             _stdin.channel.shutdown_write()
@@ -391,7 +403,7 @@ def handle_push_model(request: PushModelRequest) -> dict[str, Any]:
             )
         threading.Thread(
             target=_run_remote,
-            args=(request.job_id, connect_kwargs, remote_dir, repo_id, token),
+            args=(request.job_id, connect_kwargs, remote_dir, repo_id, token, request.private),
             daemon=True,
         ).start()
         _persist()
@@ -421,7 +433,9 @@ def handle_push_model(request: PushModelRequest) -> dict[str, Any]:
             }
         )
     threading.Thread(
-        target=_run, args=(request.job_id, local_dir, repo_id, token), daemon=True
+        target=_run,
+        args=(request.job_id, local_dir, repo_id, token, request.private),
+        daemon=True,
     ).start()
     _persist()
     return {

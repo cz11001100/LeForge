@@ -27,7 +27,7 @@ done
 ROOT="${LEFORGE_ROOT:-$HOME/LeForge}"
 REPO="https://github.com/cz11001100/LeForge.git"
 PROXY="https://gh-proxy.com/$REPO"
-PY="$ROOT/lerobot-env/bin/python"
+PY="$ROOT/leforge-env/bin/python"
 
 fail() { echo "[FAIL $1] $2"; exit 1; }
 

@@ -106,6 +106,16 @@ class InferenceRequest(BaseModel):
     sim_task_id: int | None = None
     sim_task: str = ""  # scene instruction, e.g. "grasp the blue ball"
     sim_seed: int | None = None
+    # Remote inference (LeRobot 0.7 Zenoh). The policy runs on a separate
+    # lerobot-policy-server; this machine only drives cameras/motors. Mutually
+    # exclusive with rtc / chunk_smooth / bon (those need a local policy object).
+    # The server must already be running with a matching deployment + semantics.
+    remote_enabled: bool = False
+    remote_endpoint: str = "tcp/127.0.0.1:7447"  # single Zenoh endpoint
+    remote_deployment: str = ""  # must match server.yaml `deployment`
+    remote_semantics: str = ""  # must match server.yaml `semantics` verbatim
+    remote_mode: str = "chunk"  # chunk | rtc_guided | rtc_trained
+    remote_zenoh_config_path: str = ""  # optional Zenoh JSON5 (TLS / ACL)
 
 
 class TakeoverRequest(BaseModel):
@@ -123,6 +133,10 @@ class InferenceSceneRequest(BaseModel):
 
 inference_active: bool = False
 _inference_proc: subprocess.Popen | None = None
+# A stop request that arrives after the slot is claimed but before Popen has
+# produced a process. Without this flag stop() sees "_inference_proc is None"
+# and returns 409, then the start thread go on to spawn an unstoppable child.
+_inference_start_cancel: bool = False
 _inference_started_at: float | None = None
 _inference_rollout_started_at: float | None = None
 _inference_meta: dict[str, Any] = {}
@@ -377,6 +391,37 @@ def _rollout_inference_args(
     # Wait until the current chunk is consumed before replanning. GROOT docs
     # recommend keeping this at 0 (never > 5) for stable real-robot rollout.
     args.append("--inference.queue_threshold=0")
+    return args
+
+
+def _remote_inference_args(
+    endpoint: str,
+    deployment: str,
+    semantics: str,
+    mode: str = "chunk",
+    zenoh_config_path: str = "",
+) -> list[str]:
+    """CLI flags for LeRobot 0.7 remote inference (Zenoh transport).
+
+    Remote mode owns policy/device config on the server, so callers MUST omit
+    --policy.* / --policy.device / --use_torch_compile and must NOT append the
+    local-mode flags from _rollout_inference_args. deployment + semantics are
+    required and must match the policy server verbatim; fps must equal the
+    server's execution.action_fps (the caller passes --dataset.fps / --fps).
+    """
+    if not deployment.strip() or not semantics.strip():
+        raise ValueError("Remote inference requires deployment and semantics")
+    if mode not in ("chunk", "rtc_guided", "rtc_trained"):
+        raise ValueError(f"Unsupported remote mode: {mode!r}")
+    args = [
+        "--inference.type=remote",
+        f"--inference.endpoint={endpoint}",
+        f"--inference.deployment={deployment}",
+        f"--inference.semantics={semantics}",
+        f"--inference.mode={mode}",
+    ]
+    if zenoh_config_path.strip():
+        args.append(f"--inference.zenoh_config_path={zenoh_config_path}")
     return args
 
 
@@ -1243,6 +1288,7 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
     global _inference_rollout_started_at, _inference_meta
     global _inference_remaining_runs, _inference_current_run, _inference_restart_config
     global _inference_setup_retries, _inference_last_exit_at
+    global _inference_start_cancel
 
     backend = normalize_robot_backend(request.backend)
     if backend == ROBOT_BACKEND_HARDWARE and (not request.follower_port or not request.follower_config):
@@ -1298,6 +1344,8 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
                 "message": "Inference is already active. Stop it first.",
             }
         # Claim the slot now so a concurrent caller losing the race sees us.
+        # Clear any leftover stop request from the previous session.
+        _inference_start_cancel = False
         inference_active = True
 
     # Opened partway through setup; the stdout pump thread takes ownership once
@@ -1308,12 +1356,37 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
     try:
         # Hardware needs the stripped calibration id; SimRobot has no motor
         # calibration and is configured entirely by its EnvHub environment.
+        # `setup_follower_calibration_file` returns the basename without the
+        # .json extension, which is what `--robot.id` wants: lerobot appends
+        # `.json` itself when constructing `calibration_dir / f"{id}.json"`.
         follower_id = (
             setup_follower_calibration_file(request.follower_config)
             if backend == ROBOT_BACKEND_HARDWARE
             else ""
         )
-        policy_path = _resolve_policy_path(request.policy_ref)
+
+        # Remote mode (LeRobot 0.7 Zenoh) runs the policy on lerobot-policy-server.
+        # It has no local policy object, so rtc / chunk_smooth / boN — all of
+        # which wrap the local engine or policy — must be forced off. Smoothing
+        # in remote mode is the server/client chunk_merge+blend, configured in
+        # RemoteInferenceConfig, not our local EMA.
+        remote = bool(request.remote_enabled)
+        if remote:
+            if not request.remote_deployment.strip() or not request.remote_semantics.strip():
+                with _state_lock:
+                    inference_active = False
+                return {
+                    "success": False,
+                    "status_code": 400,
+                    "message": "Remote inference requires deployment and semantics (must match the policy server)",
+                }
+            request.rtc = False
+            request.chunk_smooth = False
+            request.bon_enabled = False
+            # No local checkpoint is loaded; keep policy_ref only for metadata.
+            policy_path = ""
+        else:
+            policy_path = _resolve_policy_path(request.policy_ref)
 
         # BoN selects whole chunks and needs recorded episodes for the flywheel,
         # so it is mutually exclusive with smoothing/RTC and records via sentry.
@@ -1347,7 +1420,7 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
         # the preview publisher runs regardless.
         smooth_alpha = (
             1.0
-            if request.rtc
+            if (request.rtc or remote)
             else (1.0 - request.chunk_smooth_strength if request.chunk_smooth else 1.0)
         )
 
@@ -1357,25 +1430,55 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             "leforge.smooth_rollout",
             f"--leforge.smooth_alpha={smooth_alpha}",
             f"--strategy.type={capture_meta.get('capture_mode', 'base')}",
-            f"--policy.path={policy_path}",
-            f"--policy.device={_detect_device()}",
-            *robot_cli_args(
+        ]
+        if remote:
+            # LeRobot 0.7 rejects --policy.* / --policy.device / --use_torch_compile
+            # when inference.type=remote: the policy server owns all of them.
+            cmd.extend(
+                _remote_inference_args(
+                    endpoint=request.remote_endpoint,
+                    deployment=request.remote_deployment,
+                    semantics=request.remote_semantics,
+                    mode=request.remote_mode,
+                    zenoh_config_path=request.remote_zenoh_config_path,
+                )
+            )
+            # Client --fps must equal the server's execution.action_fps.
+            cmd.append(f"--fps={request.dataset_fps}")
+        else:
+            cmd.extend(
+                [
+                    f"--policy.path={policy_path}",
+                    f"--policy.device={_detect_device()}",
+                ]
+            )
+        cmd.extend(
+            robot_cli_args(
                 backend=backend,
                 follower_port=request.follower_port,
                 follower_config_name=follower_id,
                 sim_env=request.sim_env,
                 sim_task_id=request.sim_task_id,
                 sim_task=request.sim_task,
-            ),
-            f"--task={request.task or request.sim_task}",
-            # A capture session is bounded by 段数上限 and the per-episode
-            # ceiling, not by wall clock: the rest screen waits on the operator.
-            f"--duration={0 if _mode == 'dagger' else request.duration_s}",
-            *_rollout_inference_args(
-                policy_path, force_rtc=request.rtc, rtc_guidance=request.rtc_guidance
-            ),
-            *capture_args,
-        ]
+            )
+        )
+        cmd.extend(
+            [
+                f"--task={request.task or request.sim_task}",
+                # A capture session is bounded by 段数上限 and the per-episode
+                # ceiling, not by wall clock: the rest screen waits on the operator.
+                f"--duration={0 if _mode == 'dagger' else request.duration_s}",
+            ]
+        )
+        if remote:
+            cmd.extend(capture_args)
+        else:
+            cmd.extend(
+                _rollout_inference_args(
+                    policy_path, force_rtc=request.rtc, rtc_guidance=request.rtc_guidance
+                )
+            )
+            cmd.extend(capture_args)
         if backend == ROBOT_BACKEND_HARDWARE and request.cameras:
             cmd.append(f"--robot.cameras={_format_cameras_arg(request.cameras)}")
         if backend == ROBOT_BACKEND_SIM and request.sim_seed is not None:
@@ -1428,7 +1531,8 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
 
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
-        env.update(_hf_offline_env(policy_path))
+        if not remote:
+            env.update(_hf_offline_env(policy_path))
         # A rollout that exited moments ago can still own the cameras and the
         # serial port; starting on top of it dies in native init before Python
         # prints anything, which the page can only report as an empty log.
@@ -1443,6 +1547,21 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
         # forever waiting for an interactive operator. Subsequent input()
         # calls in the recalibration path get EOF and raise — which is fine,
         # because we never want to enter that path from the UI.
+        # A stop may have arrived while we were resolving the policy or waiting
+        # out the restart cooldown. Abort before spawning: once Popen succeeds
+        # there is no process handle for stop() to terminate yet.
+        with _state_lock:
+            if _inference_start_cancel:
+                inference_active = False
+                _inference_start_cancel = False
+                if log_handle is not None:
+                    log_handle.close()
+                    log_handle = None
+                return {
+                    "success": False,
+                    "status_code": 409,
+                    "message": "Inference start was cancelled by a stop request",
+                }
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -1473,6 +1592,7 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             log_handle.close()
         with _state_lock:
             inference_active = False
+            _inference_start_cancel = False
         return {"success": False, "status_code": 500, "message": f"Failed to start inference: {exc}"}
 
     preview_cameras = (
@@ -1509,6 +1629,11 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             "chunk_smooth": bool(request.chunk_smooth),
             "chunk_smooth_strength": int(request.chunk_smooth_strength),
             "bon_enabled": bool(request.bon_enabled),
+            "remote_enabled": remote,
+            "remote_endpoint": request.remote_endpoint if remote else "",
+            "remote_deployment": request.remote_deployment if remote else "",
+            "remote_semantics": request.remote_semantics if remote else "",
+            "remote_mode": request.remote_mode if remote else "",
             **capture_meta,
         }
         _inference_current_run = 1
@@ -1552,8 +1677,20 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
             "bon_target_box": request.bon_target_box,
             "bon_calibration_id": request.bon_calibration_id,
             "bon_aim_repo": request.bon_aim_repo,
+            "remote_enabled": request.remote_enabled,
+            "remote_endpoint": request.remote_endpoint,
+            "remote_deployment": request.remote_deployment,
+            "remote_semantics": request.remote_semantics,
+            "remote_mode": request.remote_mode,
+            "remote_zenoh_config_path": request.remote_zenoh_config_path,
         }
-    logger.info("Inference started: pid=%s policy=%s runs=%d", proc.pid, policy_path, request.n_runs)
+    logger.info(
+        "Inference started: pid=%s policy=%s runs=%d remote=%s",
+        proc.pid,
+        policy_path or f"remote:{request.remote_deployment}",
+        request.n_runs,
+        remote,
+    )
     return {"success": True, "message": "Inference started", "log_path": str(log_path)}
 
 
@@ -1561,11 +1698,21 @@ def handle_stop_inference() -> dict[str, Any]:
     global inference_active, _inference_proc, _inference_started_at
     global _inference_rollout_started_at, _inference_meta
     global _inference_remaining_runs, _inference_current_run, _inference_restart_config
-    global _inference_last_exit_at
+    global _inference_last_exit_at, _inference_start_cancel
 
     with _state_lock:
-        if not inference_active or _inference_proc is None:
+        if not inference_active:
             return {"success": False, "status_code": 409, "message": "No inference is active"}
+        # Signal the start thread (if any) to abort before Popen. This also
+        # cancels a pending automatic restart, which may be mid-setup with the
+        # previous process handle still assigned.
+        _inference_start_cancel = True
+        if _inference_proc is None:
+            return {
+                "success": True,
+                "status_code": 202,
+                "message": "Inference is starting; stop requested",
+            }
         proc = _inference_proc
         # Cancel any pending auto-restarts so a manual stop really stops all.
         _inference_remaining_runs = 0
@@ -1603,6 +1750,11 @@ def _smoothing_status_fields(meta: dict[str, Any]) -> dict[str, Any]:
         "chunk_smooth": bool(meta.get("chunk_smooth")),
         "chunk_smooth_strength": meta.get("chunk_smooth_strength"),
         "bon_enabled": bool(meta.get("bon_enabled")),
+        # Remote inference (LeRobot 0.7 Zenoh) — which server this run talks to.
+        "remote_enabled": bool(meta.get("remote_enabled")),
+        "remote_endpoint": meta.get("remote_endpoint"),
+        "remote_deployment": meta.get("remote_deployment"),
+        "remote_mode": meta.get("remote_mode"),
     }
 
 
@@ -1973,6 +2125,9 @@ def handle_inference_status() -> dict[str, Any]:
         rollout_elapsed = time.time() - _inference_rollout_started_at if _inference_rollout_started_at else 0
         return {
             "inference_active": inference_active,
+            # Slot claimed but no subprocess yet: stop requests are accepted
+            # here and abort the start before Popen.
+            "starting": bool(inference_active and _inference_proc is None),
             "started_at": _inference_started_at,
             "rollout_started_at": _inference_rollout_started_at,
             "elapsed_s": elapsed,

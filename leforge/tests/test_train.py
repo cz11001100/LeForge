@@ -264,3 +264,87 @@ def test_bf16_native_policies_never_receive_fp16_flags() -> None:
         "/tmp/out",
     )
     assert _arg_value(act, "--policy.use_amp") == "true"
+
+
+# ---------------------------------------------------------------------------
+# LoRA / PEFT (lerobot 0.7 native --peft.*)
+# ---------------------------------------------------------------------------
+
+
+def test_peft_off_by_default_leaves_full_finetune_argv_unchanged() -> None:
+    from leforge.train import TrainingRequest, build_training_command
+
+    cmd = build_training_command(TrainingRequest(dataset_repo_id="x"), "/tmp/out")
+    assert not any(a.startswith("--peft") for a in cmd)
+
+
+def test_peft_enabled_emits_all_forwarded_fields() -> None:
+    from leforge.train import TrainingRequest, build_training_command
+
+    req = TrainingRequest(
+        dataset_repo_id="x",
+        policy_type="smolvla",
+        policy_pretrained_path="user/repo@main",
+        peft_enable=True,
+        peft_r=32,
+        peft_lora_alpha=64,
+        peft_target_modules=["q_proj", "v_proj"],
+        peft_full_training_modules=[],
+        peft_init_type="DEFAULT",
+    )
+    cmd = build_training_command(req, "/tmp/out")
+    assert _arg_value(cmd, "--peft.method_type") == "LORA"
+    assert _arg_value(cmd, "--peft.r") == "32"
+    assert _arg_value(cmd, "--peft.lora_alpha") == "64"
+    assert _arg_value(cmd, "--peft.target_modules") == '["q_proj", "v_proj"]'
+    assert _arg_value(cmd, "--peft.full_training_modules") == "[]"
+    assert _arg_value(cmd, "--peft.init_type") == "DEFAULT"
+    # PEFT needs the checkpoint path; the checkpoint-only form must still be used.
+    assert "--policy.path=user/repo@main" in cmd
+
+
+def test_peft_omits_unset_optional_fields() -> None:
+    from leforge.train import TrainingRequest, build_training_command
+
+    cmd = build_training_command(
+        TrainingRequest(
+            dataset_repo_id="x",
+            policy_pretrained_path="p",
+            peft_enable=True,
+        ),
+        "/tmp/out",
+    )
+    assert _arg_value(cmd, "--peft.r") == "16"
+    assert not any(a.startswith("--peft.target_modules") for a in cmd)
+    assert not any(a.startswith("--peft.lora_alpha") for a in cmd)
+    assert not any(a.startswith("--peft.full_training_modules") for a in cmd)
+
+
+def test_preflight_peft_requires_checkpoint() -> None:
+    from leforge.train import TrainingRequest, preflight_peft
+
+    assert preflight_peft(TrainingRequest(dataset_repo_id="x")) is None
+    assert preflight_peft(TrainingRequest(dataset_repo_id="x", peft_enable=True)) is not None
+    assert (
+        preflight_peft(
+            TrainingRequest(
+                dataset_repo_id="x",
+                peft_enable=True,
+                policy_pretrained_path="p",
+            )
+        )
+        is None
+    )
+    # Resume is exempt (lerobot restores the adapter from the job checkpoint).
+    assert (
+        preflight_peft(TrainingRequest(dataset_repo_id="x", peft_enable=True, resume=True)) is None
+    )
+
+
+def test_preflight_peft_rejects_nonpositive_rank() -> None:
+    from leforge.train import TrainingRequest, preflight_peft
+
+    msg = preflight_peft(
+        TrainingRequest(dataset_repo_id="x", peft_enable=True, policy_pretrained_path="p", peft_r=0)
+    )
+    assert msg is not None and "rank" in msg.lower()

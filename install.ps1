@@ -159,13 +159,13 @@ if ($LocalRepo) {
         }
     }
 
-    $Venv   = Join-Path $Root "lerobot-env"
+    $Venv   = Join-Path $Root "leforge-env"
     $VenvPy = Join-Path $Venv "Scripts\python.exe"
 
     if (Test-Path $VenvPy) {
         Say "复用已有环境：$Venv"
     } else {
-        Say "创建虚拟环境 lerobot-env（Python 3.12，与 Linux 侧一致）..."
+        Say "创建虚拟环境 leforge-env（Python 3.12，与 Linux 侧一致）..."
         Warn "  首次会由 uv 下载独立 Python 解释器，日志停在 Downloading cpython-3.12 属正常"
         $VenvArgs = @("venv", $Venv, "--python", "3.12")
         if (Test-Path (Join-Path $Venv "pyvenv.cfg")) {
@@ -221,10 +221,12 @@ if ($LocalRepo) {
 
     # ---------- lerobot ----------
     # 少一个 placo-dep：Windows 上没有可用的 placo 轮子（见文件头说明）。
-    Say "安装本仓库的 lerobot（feetech 电机 / SmolVLA / 训练）..."
+    # remote = Zenoh 远程推理（0.7 的 --inference.type=remote 所需）；
+    # peft   = LoRA 训练开关（0.7 原生 --peft.*）所需。
+    Say "安装本仓库的 lerobot（feetech / SmolVLA / 训练 / 远程推理 / LoRA）..."
     Say "  这步要下不少大包，约 5-15 分钟，请耐心等"
     $LerobotPip = if ($Upgrade) { $PipUp } else { $Pip }
-    & $Uv.Source @LerobotPip -e "$Root\lerobot[core_scripts,feetech,smolvla,training]"
+    & $Uv.Source @LerobotPip -e "$Root\lerobot[core_scripts,feetech,smolvla,training,remote,peft]"
     if ($LASTEXITCODE -ne 0) {
         Fail "lerobot 安装失败（退出码 $LASTEXITCODE）。若是编译类报错，多半是缺 Visual C++ 运行库；网络问题就重跑。"
     }
@@ -304,8 +306,11 @@ if ($LocalRepo) {
             }
         }
         Check "paramiko（SSH 远程训练 / 装环境）" "import paramiko"
+        Check "lerobot 版本（需 0.7+）"            "import lerobot; assert tuple(int(x) for x in lerobot.__version__.split('.')[:2]) >= (0,7), lerobot.__version__"
         Check "lerobot 采集与数据集模块"          "from lerobot.scripts.lerobot_record import DatasetRecordConfig; from lerobot.datasets.lerobot_dataset import LeRobotDataset"
         Check "SO-101 机械臂配置"                 "from lerobot.robots.so_follower import SO101FollowerConfig"
+        Check "远程推理（Zenoh）"                  "import zenoh, msgpack; from lerobot.inference.factory import RemoteInferenceConfig"
+        Check "LoRA 训练（PEFT）"                  "import peft; from lerobot.configs.default import PeftConfig"
         Check "rewards（RA-BC 打分）"              "from lerobot.rewards.robometer import compute_rabc_weights"
         Check "LeForge 后端（启动入口）"           "import leforge.server"
         Check "MuJoCo 仿真评测"                    "import mujoco, gymnasium"
@@ -480,7 +485,7 @@ print(float((t + 1).sum()))
         @'
 # 启动 LeForge（代码与环境均来自本仓库）
 $Root = $PSScriptRoot
-$Venv = Join-Path $Root "lerobot-env"
+$Venv = Join-Path $Root "leforge-env"
 $Py = Join-Path $Venv "Scripts\python.exe"
 if (-not (Test-Path $Py)) { Write-Host "[ERROR] 未找到环境，先运行 .\install.ps1" -ForegroundColor Red; exit 1 }
 Set-Location $Root

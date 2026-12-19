@@ -168,6 +168,15 @@ const InferenceModal: React.FC<Props> = ({
   const [aimFitLoading, setAimFitLoading] = useState(false);
   const [aimFitError, setAimFitError] = useState<string | null>(null);
 
+  // Remote inference (LeRobot 0.7 Zenoh). The policy runs on a separately
+  // started lerobot-policy-server; the fields must match its server.yaml.
+  const [remoteEnabled, setRemoteEnabled] = useState(false);
+  const [remoteEndpoint, setRemoteEndpoint] = useState("tcp/127.0.0.1:7447");
+  const [remoteDeployment, setRemoteDeployment] = useState("");
+  const [remoteSemantics, setRemoteSemantics] = useState("");
+  const [remoteMode, setRemoteMode] = useState<"chunk" | "rtc_guided" | "rtc_trained">("chunk");
+  const [remoteZenohConfigPath, setRemoteZenohConfigPath] = useState("");
+
   const [policyConfig, setPolicyConfig] = useState<PolicyConfigSummary | null>(null);
   const [policyConfigLoading, setPolicyConfigLoading] = useState(false);
   const [policyConfigError, setPolicyConfigError] = useState<string | null>(null);
@@ -364,12 +373,16 @@ const InferenceModal: React.FC<Props> = ({
     ? expectedCameraNames.every((name) => simCameraNames.includes(name))
     : expectedCameraNames.every((name) => cameraBindings[name] != null);
 
+  const remoteFieldsReady =
+    !remoteEnabled ||
+    (remoteDeployment.trim().length > 0 && remoteSemantics.trim().length > 0);
   const canStart =
     (backend === "sim" || (!!robot && robot.is_clean)) &&
     selectedRef != null &&
     !!policyConfig &&
     allCamerasBound &&
     (!policyConfig.requires_task || task.trim().length > 0) &&
+    remoteFieldsReady &&
     !submitting;
 
   const handleStart = async () => {
@@ -448,6 +461,12 @@ const InferenceModal: React.FC<Props> = ({
         bon_camera: bonCamera,
         bon_colors: bonColors,
         bon_aim_repo: bonAimRepo.trim(),
+        remote_enabled: remoteEnabled,
+        remote_endpoint: remoteEndpoint.trim(),
+        remote_deployment: remoteDeployment.trim(),
+        remote_semantics: remoteSemantics.trim(),
+        remote_mode: remoteMode,
+        remote_zenoh_config_path: remoteZenohConfigPath.trim(),
       });
       onOpenChange(false);
       navigate("/inference");
@@ -937,7 +956,10 @@ const InferenceModal: React.FC<Props> = ({
                   onChange={(e) => {
                     const v = Number(e.target.value);
                     setRtcGuidance(v);
-                    if (v > 0) setSmoothStrength(0);
+                    if (v > 0) {
+                      setSmoothStrength(0);
+                      setRemoteEnabled(false);
+                    }
                   }}
                   className="w-full accent-green-500"
                 />
@@ -964,7 +986,10 @@ const InferenceModal: React.FC<Props> = ({
                   onChange={(e) => {
                     const v = Number(e.target.value);
                     setSmoothStrength(v);
-                    if (v > 0) setRtcGuidance(0);
+                    if (v > 0) {
+                      setRtcGuidance(0);
+                      setRemoteEnabled(false);
+                    }
                   }}
                   className="w-full accent-green-500"
                 />
@@ -995,6 +1020,7 @@ const InferenceModal: React.FC<Props> = ({
                   if (v) {
                     setSmoothStrength(0);
                     setRtcGuidance(0);
+                    setRemoteEnabled(false);
                   }
                 }}
               />
@@ -1112,6 +1138,100 @@ const InferenceModal: React.FC<Props> = ({
                     目标框在运行页的 {bonCamera} 画面上拖拽绘制；校准拟合一次后常驻复用。
                   </p>
                 </div>
+              </div>
+            )}
+          </div>
+
+          {/* Remote inference (LeRobot 0.7 Zenoh). Policy runs on lerobot-policy-server. */}
+          <div className="space-y-4 rounded-lg border border-sky-200 bg-sky-50 p-4">
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-1">
+                <Label className="text-sm font-medium text-slate-700">
+                  远程推理（Zenoh）
+                </Label>
+                <p className="text-xs text-slate-500">
+                  策略运行在云端 lerobot-policy-server，本机只负责相机与电机。需先手动启动服务端，
+                  且 deployment / semantics 与 server.yaml 完全一致。与 RTC / Chunk 平滑 / BoN 互斥。
+                </p>
+              </div>
+              <Switch
+                checked={remoteEnabled}
+                onCheckedChange={(v) => {
+                  setRemoteEnabled(v);
+                  if (v) {
+                    setSmoothStrength(0);
+                    setRtcGuidance(0);
+                    setBonEnabled(false);
+                  }
+                }}
+              />
+            </div>
+            {remoteEnabled && (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <Label className="text-xs text-slate-700">Zenoh 端点</Label>
+                  <Input
+                    value={remoteEndpoint}
+                    onChange={(e) => setRemoteEndpoint(e.target.value)}
+                    placeholder="tcp/192.168.1.50:7447"
+                    className="bg-white border-sky-200 text-slate-900"
+                  />
+                  <p className="text-xs text-slate-500">
+                    路由/TLS 场景用 client 模式端点，并在下方指定 Zenoh JSON5 配置文件。
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs text-slate-700">Deployment *</Label>
+                    <Input
+                      value={remoteDeployment}
+                      onChange={(e) => setRemoteDeployment(e.target.value)}
+                      placeholder="leforge_act"
+                      className="bg-white border-sky-200 text-slate-900"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-slate-700">Semantics *</Label>
+                    <Input
+                      value={remoteSemantics}
+                      onChange={(e) => setRemoteSemantics(e.target.value)}
+                      placeholder="leforge_so100_act_v1"
+                      className="bg-white border-sky-200 text-slate-900"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs text-slate-700">模式</Label>
+                    <Select
+                      value={remoteMode}
+                      onValueChange={(v) =>
+                        setRemoteMode(v as "chunk" | "rtc_guided" | "rtc_trained")
+                      }
+                    >
+                      <SelectTrigger className="bg-white border-sky-200 text-slate-900">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="chunk">chunk（普通分块）</SelectItem>
+                        <SelectItem value="rtc_guided">rtc_guided（引导 RTC）</SelectItem>
+                        <SelectItem value="rtc_trained">rtc_trained（训练态 RTC）</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs text-slate-700">Zenoh 配置（可选）</Label>
+                    <Input
+                      value={remoteZenohConfigPath}
+                      onChange={(e) => setRemoteZenohConfigPath(e.target.value)}
+                      placeholder="/path/to/zenoh.json5"
+                      className="bg-white border-sky-200 text-slate-900"
+                    />
+                  </div>
+                </div>
+                <p className="text-xs text-slate-500">
+                  客户端 --fps 取自数据集帧率，必须与服务端 execution.action_fps 一致（默认 30）。
+                </p>
               </div>
             )}
           </div>

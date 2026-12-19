@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1319,6 +1320,15 @@ class JobRegistry:
 
         _ensure_trackio_space(config)
 
+        # PEFT needs a pretrained checkpoint on every runner (lerobot refuses
+        # to train an adapter from scratch). Check here so remote jobs don't
+        # burn a pod just to die at config validation.
+        from .train import preflight_peft
+
+        _peft_msg = preflight_peft(config)
+        if _peft_msg:
+            raise ValueError(_peft_msg)
+
         # Local training with RA-BC: refuse to start when the progress file is
         # missing or misaligned (merged dataset not re-scored), so weighting
         # isn't silently disabled. Remote runners can't be checked from here.
@@ -2545,6 +2555,19 @@ print(json.dumps(out))
             return {"success": False, "error": "Job has no SSH config"}
         if not dataset_repo_id:
             return {"success": False, "error": "No dataset repo id known for this job"}
+        # job_id becomes part of remote file names and dataset_repo_id is
+        # interpolated into a `bash -c` string below. Reject shell metacharacters
+        # at the boundary instead of relying on quoting alone.
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", job_id or ""):
+            return {"success": False, "error": "Invalid job id for remote validation"}
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", dataset_repo_id):
+            return {
+                "success": False,
+                "error": (
+                    f"Invalid dataset repo id for remote validation: {dataset_repo_id!r}. "
+                    "Remote evaluation needs a Hub repo id like 'user/dataset'."
+                ),
+            }
 
         from .ssh_config import get_ssh_config
 
@@ -2592,13 +2615,14 @@ print(json.dumps(out))
 
             remote_python = cfg.remote_python or "python"
             env_prefix = "export HF_ENDPOINT=https://hf-mirror.com && " if cfg.use_cn_mirror else ""
-            # Everything here is interpolated into a shell string, so keep the
-            # numbers numeric and the device to a known set.
+            # Everything here is interpolated into a shell string: numbers are
+            # cast, the device is allow-listed, and every free-form value is
+            # shell-quoted so no argument can break out into another command.
             safe_device = device if re.fullmatch(r"(cpu|cuda|mps|cuda:\d+)", device or "") else "cuda"
             cmd = (
-                f"{env_prefix}{remote_python} {remote_script} "
-                f"--checkpoint {remote_checkpoint} "
-                f"--dataset {dataset_repo_id} "
+                f"{env_prefix}{shlex.quote(remote_python)} {shlex.quote(remote_script)} "
+                f"--checkpoint {shlex.quote(str(remote_checkpoint))} "
+                f"--dataset {shlex.quote(dataset_repo_id)} "
                 f"--num-batches {int(num_batches)} "
                 f"--batch-size {int(batch_size)} "
                 f"--seed {int(seed)} "
@@ -2611,7 +2635,8 @@ print(json.dumps(out))
             if not probe:
                 cmd += " --no-probe"
             nohup_cmd = (
-                f"nohup bash -c '{cmd}; echo $? > {remote_exit}' > {remote_log} 2>&1 & echo $!"
+                f"nohup bash -c {shlex.quote(cmd + '; echo $? > ' + shlex.quote(remote_exit))} "
+                f"> {shlex.quote(remote_log)} 2>&1 & echo $!"
             )
             _stdin, stdout, _stderr = client.exec_command(nohup_cmd, timeout=30)
             pid_out = stdout.read().decode().strip()
@@ -2630,9 +2655,9 @@ print(json.dumps(out))
                         if client.get_transport() is None or not client.get_transport().is_active():
                             client.close()
                             client = _connect()
-                        kill_cmd = f"pkill -f {remote_script}; "
+                        kill_cmd = f"pkill -f {shlex.quote(remote_script)}; "
                         if pid_out.isdigit():
-                            kill_cmd += f"kill {pid_out} 2>/dev/null; "
+                            kill_cmd += f"kill {int(pid_out)} 2>/dev/null; "
                         kill_cmd += "true"
                         client.exec_command(kill_cmd, timeout=15)
                     return {"success": False, "cancelled": True, "error": "评测已取消"}
@@ -2642,8 +2667,9 @@ print(json.dumps(out))
                             client.close()
                         client = _connect()
                     _stdin, stdout, _stderr = client.exec_command(
-                        f"grep -m1 '^RESULT_JSON ' {remote_log} 2>/dev/null; "
-                        f"test -f {remote_exit} && echo EXIT=$(cat {remote_exit})",
+                        f"grep -m1 '^RESULT_JSON ' {shlex.quote(remote_log)} 2>/dev/null; "
+                        f"test -f {shlex.quote(remote_exit)} && "
+                        f"echo EXIT=$(cat {shlex.quote(remote_exit)})",
                         timeout=15,
                     )
                     out = stdout.read().decode("utf-8", errors="replace")
@@ -2682,7 +2708,7 @@ print(json.dumps(out))
     def _ssh_read_tail(client, remote_log: str, n: int = 40) -> str:
         try:
             _stdin, stdout, _stderr = client.exec_command(
-                f"tail -n {n} {remote_log} 2>/dev/null", timeout=15
+                f"tail -n {int(n)} {shlex.quote(remote_log)} 2>/dev/null", timeout=15
             )
             return stdout.read().decode("utf-8", errors="replace")
         except Exception:

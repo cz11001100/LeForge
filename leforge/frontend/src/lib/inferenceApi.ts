@@ -26,7 +26,6 @@ export interface StartInferenceRequest {
   n_runs: number;
   chunk_smooth?: boolean;
   chunk_smooth_strength?: number;
-  bon_enabled?: boolean;
   rtc?: boolean;
   rtc_guidance?: number;
   capture_mode?: CaptureMode;
@@ -48,6 +47,13 @@ export interface StartInferenceRequest {
   bon_colors?: string;
   bon_target_box?: number[] | null;
   bon_aim_repo?: string;
+  // Remote inference (LeRobot 0.7 Zenoh): policy runs on lerobot-policy-server.
+  remote_enabled?: boolean;
+  remote_endpoint?: string;
+  remote_deployment?: string;
+  remote_semantics?: string;
+  remote_mode?: "chunk" | "rtc_guided" | "rtc_trained";
+  remote_zenoh_config_path?: string;
 }
 
 export type BonMode = "bon" | "greedy" | "alternate";
@@ -123,6 +129,9 @@ export interface TakeoverState {
 
 export interface InferenceStatus {
   inference_active: boolean;
+  /** Slot claimed but the rollout subprocess has not been spawned yet; a
+   * stop request during this window cancels the start instead of 409. */
+  starting?: boolean;
   started_at: number | null;
   rollout_started_at: number | null;
   elapsed_s: number;
@@ -148,6 +157,14 @@ export interface InferenceStatus {
   rtc_guidance?: number;
   chunk_smooth?: boolean;
   chunk_smooth_strength?: number;
+  // The backend reports this alongside the smoothing flags; the page uses it to
+  // decide whether to offer the BoN review controls.
+  bon_enabled?: boolean;
+  // Remote inference (Zenoh) — which policy server this session is driving.
+  remote_enabled?: boolean;
+  remote_endpoint?: string | null;
+  remote_deployment?: string | null;
+  remote_mode?: string | null;
   takeover?: TakeoverState;
   // Lifetime counters for the capture dataset being written, folded in from the
   // rollout subprocess on every poll.
@@ -228,7 +245,18 @@ export async function captureInferenceSnapshot(
 export async function sendInferenceTakeover(
   baseUrl: string,
   fetcher: Fetcher,
-  action: "pause" | "correct" | "save" | "stop" | "success" | "fail",
+  // 'start' / 'takeover' are LeForge-only dagger verbs the backend accepts
+  // (see rollout._MODE_KEYS); without them the caller can't type-check the
+  // ready-screen button even though the server handles it.
+  action:
+    | "pause"
+    | "correct"
+    | "save"
+    | "stop"
+    | "success"
+    | "fail"
+    | "start"
+    | "takeover",
 ): Promise<{ message: string; key: string }> {
   return apiRequest(baseUrl, fetcher, "/inference-takeover", {
     method: "POST",
@@ -282,7 +310,7 @@ export async function getBonLabels(
   baseUrl: string,
   fetcher: Fetcher,
   repoId: string,
-): Promise<{ success: boolean; labels: Record<string, boolean>; success: number; fail: number }> {
+): Promise<{ success: boolean; labels: Record<string, boolean>; success_count: number; fail: number }> {
   const params = new URLSearchParams({ repo_id: repoId });
   return apiRequest(baseUrl, fetcher, `/bon-labels?${params}`, {
     action: "Get BoN labels",

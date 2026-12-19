@@ -412,8 +412,11 @@ const JobsSection: React.FC = () => {
   // runs on a pod this machine never trained on.
   const handleScanRemote = async (configId: string) => {
     setScanning(true);
+    // Declared outside try: the catch branch labels the failure with the
+    // connection name, and referencing it from there used to throw a
+    // ReferenceError that hid the real error.
+    const cfg = sshConfigs.find((c) => c.id === configId);
     try {
-      const cfg = sshConfigs.find((c) => c.id === configId);
       const res = await discoverRemoteJobs(baseUrl, fetchWithHeaders, configId);
       if (res.discovered > 0) {
         toast({

@@ -30,7 +30,9 @@ dependencies = [
     # Linux and macOS only. lerobot's placo-dep extra carries its own
     # `sys_platform != 'win32'` markers, so asking for it is a no-op on Windows
     # and keyboard_ee simply reports that it needs a leader arm.
-    "lerobot[core_scripts,feetech,smolvla,training,placo-dep] @ git+https://github.com/cz11001100/LeForge.git@main#subdirectory=lerobot",
+    # remote: LeRobot 0.7 Zenoh 远程推理（服务端 lerobot-policy-server + 客户端 --inference.type=remote）
+    # peft: LoRA 训练开关所需的 PEFT 依赖（0.7 原生 --peft.*）
+    "lerobot[core_scripts,feetech,smolvla,training,placo-dep,remote,peft] @ git+https://github.com/cz11001100/LeForge.git@main#subdirectory=lerobot",
     # torchcodec 不声明 torch 依赖，宽区间解析到 0.17（需 torch≥2.11）会与
     # torch 2.7.1 ABI 不匹配；0.5 为开发机实测配对（win32/aarch64 轮子另见 lerobot）。
     "torchcodec==0.5; (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'AMD64')) or (sys_platform == 'darwin' and platform_machine == 'arm64')",
@@ -62,6 +64,18 @@ include = ["leforge*", "frontend"]
 [tool.setuptools.package-data]
 frontend = ["dist/**/*"]
 leforge = ["assets/**/*"]
+
+[tool.uv]
+# uv resolves for every platform by default; lerobot 0.7's aarch64/arm64-linux
+# core_scripts requires torchcodec>=0.11 while this project pins torchcodec==0.5
+# for the x86_64/darwin pairs we actually ship. Limit lock resolution to the
+# supported developer/CI platforms (install.sh / install.ps1 don't read uv.lock).
+environments = [
+    "sys_platform == 'win32'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'darwin' and platform_machine == 'x86_64'",
+]
 
 [tool.ruff]
 target-version = "py312"

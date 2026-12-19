@@ -8,7 +8,7 @@
 
 ```bash
 conda deactivate          # 退出所有 conda 环境
-source lerobot-env/bin/activate
+source leforge-env/bin/activate
 leforge
 ```
 
@@ -57,7 +57,7 @@ sed -i 's/from lerobot\.datasets import CODEBASE_VERSION/from lerobot.datasets.l
 **原因：缺少 SSH 依赖，训练板块的远程安装/训练无法使用。**
 
 ```bash
-uv pip install --python lerobot-env/bin/python "paramiko>=3.4.0"
+uv pip install --python leforge-env/bin/python "paramiko>=3.4.0"
 ```
 
 ### `Could not import realsense: No module named 'pyrealsense2'`
@@ -69,7 +69,7 @@ uv pip install --python lerobot-env/bin/python "paramiko>=3.4.0"
 如果用 RealSense 相机：
 
 ```bash
-uv pip install --python lerobot-env/bin/python "pyrealsense2>=2.55.1.6486,<2.57.0"
+uv pip install --python leforge-env/bin/python "pyrealsense2>=2.55.1.6486,<2.57.0"
 ```
 
 ---
@@ -176,14 +176,14 @@ ClientAliveCountMax 10
 ### `nvidia-smi` 有但训练报 CUDA 不可用
 
 ```bash
-source lerobot-env/bin/activate
+source leforge-env/bin/activate
 python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.device_count())"
 ```
 
 如果 `cuda_available` 是 False，说明装的是 CPU 版 torch。重装对应 CUDA 版本：
 
 ```bash
-uv pip install --python lerobot-env/bin/python --force-reinstall torch torchvision --index-url https://download.pytorch.org/whl/cu121
+uv pip install --python leforge-env/bin/python --force-reinstall torch torchvision --index-url https://download.pytorch.org/whl/cu121
 ```
 
 （`cu121` 换成你实际的 CUDA 版本，用 `nvidia-smi` 右上角看）
@@ -223,10 +223,10 @@ curl -fsSL https://raw.githubusercontent.com/cz11001100/LeForge/main/install.sh 
 已经装过默认档想减体积，得重建环境（换档不能只改参数，虚拟环境里已装好的 CUDA 库不会被自动删）：
 
 ```bash
-rm -rf lerobot-env && bash install.sh --lite
+rm -rf leforge-env && bash install.sh --lite
 ```
 
-反过来，日后插上/换成有 N 卡的机器要本地训练，同样重建：`rm -rf lerobot-env && bash install.sh`。
+反过来，日后插上/换成有 N 卡的机器要本地训练，同样重建：`rm -rf leforge-env && bash install.sh`。
 
 CPU 索引默认是 `https://download.pytorch.org/whl/cpu`，国内嫌慢可以换上交大镜像：
 
@@ -237,14 +237,14 @@ LEFORGE_TORCH_INDEX=https://mirror.sjtu.edu.cn/pytorch-wheels/cpu bash install.s
 ### 想彻底重装
 
 ```bash
-rm -rf lerobot-env        # 删掉整个虚拟环境
+rm -rf leforge-env        # 删掉整个虚拟环境
 bash install.sh           # 重新安装，选 y 确认
 ```
 
 ### 只想补装某个包
 
 ```bash
-uv pip install --python lerobot-env/bin/python 包名
+uv pip install --python leforge-env/bin/python 包名
 ```
 
 注意：用 `--python` 指定绝对路径，不依赖当前 shell 激活了哪个环境。
@@ -314,7 +314,7 @@ sudo apt install python3.12 python3.12-venv
 
 ```bash
 # 1. 自检结果
-source lerobot-env/bin/activate
+source leforge-env/bin/activate
 python -c "import leforge.server"
 
 # 2. 环境与硬件
@@ -385,12 +385,12 @@ Windows 上**故意不装 torchcodec**：本项目的 torch 钉在 2.7.x，而 t
 如果自己手动装过，卸载即可：
 
 ```powershell
-uv pip uninstall --python .\lerobot-env\Scripts\python.exe torchcodec
+uv pip uninstall --python .\leforge-env\Scripts\python.exe torchcodec
 ```
 
 ### `leforge` 命令找不到
 
-本地解压包模式的环境在 `lerobot-env\`，启动器会挂到 `%USERPROFILE%\.local\bin\leforge.cmd`。新开 PowerShell 才会带上 PATH；或直接用 `.\leforge-run.ps1`。
+本地解压包模式的环境在 `leforge-env\`，启动器会挂到 `%USERPROFILE%\.local\bin\leforge.cmd`。新开 PowerShell 才会带上 PATH；或直接用 `.\leforge-run.ps1`。
 
 ---
 

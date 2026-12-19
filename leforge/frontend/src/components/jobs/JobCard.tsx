@@ -264,25 +264,34 @@ const JobCard: React.FC<Props> = ({ job: jobProp, group, onStop, onDelete, onPla
   // Pushing to the Hub is what lets a pod *pull* the checkpoint through the
   // mirror instead of receiving a 1.2 GB upload before every remote run.
   // SSH jobs upload straight from the pod — no local download needed.
-  const doPush = async (token?: string) => {
+  const doPush = async (token?: string, confirmed = false) => {
     if (pushing || selectedStep == null) return;
-    setPushing(true);
-    setPushElapsed(0);
-    setPushInterrupted(false);
-    setPushError(null);
-    const startedAt = Date.now();
     const slug = job.name
       .replace(/[^A-Za-z0-9._-]+/g, "-")
       .replace(/^-+|-+$/g, "")
       .toLowerCase();
     const repoId =
       auth.status === "authenticated" && slug ? `${auth.username}/${slug}` : "";
+    if (
+      !confirmed &&
+      !window.confirm(
+        `确定把 checkpoint 上传到 ${repoId || "你的 HuggingFace 账号"} 吗？仓库将设为私有（仅自己可见）。`,
+      )
+    ) {
+      return;
+    }
+    setPushing(true);
+    setPushElapsed(0);
+    setPushInterrupted(false);
+    setPushError(null);
+    const startedAt = Date.now();
     try {
       const res = await pushModelToHub(baseUrl, fetchWithHeaders, {
         job_id: job.id,
         step: selectedStep,
         repo_id: repoId,
         token,
+        private: true,
       });
       toast({ title: res.message, description: res.repo_id });
       setTokenDialogOpen(false);
@@ -309,7 +318,9 @@ const JobCard: React.FC<Props> = ({ job: jobProp, group, onStop, onDelete, onPla
 
   const handleTokenSubmit = () => {
     if (!hfToken.trim()) return;
-    doPush(hfToken.trim());
+    // The first attempt already asked for confirmation; don't ask twice just
+    // because the machine had no cached HF login.
+    doPush(hfToken.trim(), true);
   };
 
   const handlePlay = (e: React.MouseEvent) => {

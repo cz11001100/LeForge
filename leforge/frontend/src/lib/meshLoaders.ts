@@ -61,7 +61,10 @@ export const loadMeshFile = (
     case "dae":
       new ColladaLoader(manager).load(
         path,
-        (result) => done(result.scene),
+        // ColladaLoader's typing allows a null result; treat it as a load error
+        // instead of throwing on `null.scene`.
+        (result) =>
+          result ? done(result.scene) : done(null, new Error(`Empty COLLADA scene: ${path}`)),
         undefined,
         (err) => done(null, err as Error)
       );

@@ -117,6 +117,10 @@ const Landing = () => {
   useJobsChangedSignal(refreshImportedModels);
 
   const releaseStreamsRef = useRef<(() => void) | null>(null);
+  // Hub pull polling must not outlive this page: the progress endpoint is a
+  // global singleton, and a late callback would toast on unrelated pages.
+  const hubPullTimers = useRef<Set<number>>(new Set());
+  const landingMounted = useRef(true);
 
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -158,7 +162,11 @@ const Landing = () => {
   }, []);
 
   useEffect(() => {
+    landingMounted.current = true;
     return () => {
+      landingMounted.current = false;
+      hubPullTimers.current.forEach((timer) => window.clearInterval(timer));
+      hubPullTimers.current.clear();
       if (releaseStreamsRef.current) {
         console.log("🧹 Landing page: Cleaning up camera streams on unmount");
         releaseStreamsRef.current();
@@ -230,6 +238,7 @@ const Landing = () => {
     toast({ title: "开始导入", description: `从 Hub 下载 ${repoId}…` });
     pullHubDataset(baseUrl, fetchWithHeaders, repoId)
       .then((res) => {
+        if (!landingMounted.current) return;
         if (!res.success) {
           toast({ title: "导入失败", description: res.message, variant: "destructive" });
           return;
@@ -239,22 +248,48 @@ const Landing = () => {
           refreshDatasets();
           return;
         }
+        const deadline = Date.now() + 10 * 60 * 1000;
+        let consecutiveErrors = 0;
+        let finished = false;
         const timer = window.setInterval(async () => {
+          const stop = (title: string, message: string, destructive = false) => {
+            if (finished) return;
+            finished = true;
+            window.clearInterval(timer);
+            hubPullTimers.current.delete(timer);
+            if (landingMounted.current) {
+              toast({ title, description: message, variant: destructive ? "destructive" : undefined });
+            }
+          };
           try {
             const p = await getHubPullProgress(baseUrl, fetchWithHeaders);
+            if (!landingMounted.current) {
+              stop("导入已中断", "页面已离开，可到数据集页面确认导入结果");
+              return;
+            }
+            // The backend keeps a single global progress record. Ignore other
+            // repos' results instead of announcing the wrong dataset as ready.
+            if (p.repo_id && p.repo_id !== repoId) return;
+            consecutiveErrors = 0;
             if (!p.active && p.completed) {
-              window.clearInterval(timer);
               if (p.error) {
-                toast({ title: "导入失败", description: p.error, variant: "destructive" });
+                stop("导入失败", p.error, true);
               } else {
-                toast({ title: "导入完成", description: `${repoId} 已加入本地数据集` });
+                stop("导入完成", `${repoId} 已加入本地数据集`);
                 refreshDatasets();
               }
             }
           } catch {
-            // transient poll error — keep waiting
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 10) {
+              stop("导入状态查询失败", "请到数据集页面确认是否导入成功", true);
+            }
+          }
+          if (!finished && Date.now() > deadline) {
+            stop("导入超时", "已等待 10 分钟，请到数据集页面确认导入结果", true);
           }
         }, 2000);
+        hubPullTimers.current.add(timer);
       })
       .catch((e) =>
         toast({ title: "导入失败", description: String(e?.message ?? e), variant: "destructive" }),

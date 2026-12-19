@@ -268,3 +268,142 @@ def test_import_model_route_maps_value_error_to_400(client, monkeypatch) -> None
     resp = client.post("/jobs/import", json={"source": "/tmp/x"})
     assert resp.status_code == 400
     assert "No usable model" in resp.json()["detail"]
+
+
+def test_stop_recording_failure_marks_task_failed(client, monkeypatch) -> None:
+    """A rejected stop must not mark a stale recording task as completed."""
+    from leforge import server
+
+    calls: list = []
+    monkeypatch.setattr(
+        server,
+        "handle_stop_recording",
+        lambda: {"success": False, "message": "No recording session is active"},
+    )
+    monkeypatch.setattr(
+        server.task_tracker,
+        "update",
+        lambda task_id, **kwargs: calls.append((task_id, kwargs)),
+    )
+
+    response = client.post("/stop-recording")
+
+    assert response.status_code == 200
+    assert response.json()["success"] is False
+    assert calls == [
+        (
+            "recording",
+            {"status": "failed", "message": "No recording session is active"},
+        )
+    ]
+
+
+# ---------------------------------------------------------------------------
+# SSH install stream (SSE): the tracked task must always reach a terminal state
+# ---------------------------------------------------------------------------
+
+
+def _install_task(task_id: str):
+    from leforge import server
+
+    server.task_tracker.remove(task_id)
+    return server.task_tracker.create(
+        task_id=task_id, task_type="ssh_install", label="Installing lerobot..."
+    )
+
+
+def test_install_stream_marks_task_failed_when_client_disconnects(monkeypatch) -> None:
+    """Closing the SSE stream mid-install must not leave the task "running".
+
+    A stuck task makes every later install for that target return 409 until the
+    server restarts, which is what happened when the generator had no cleanup.
+    """
+    from leforge import server
+
+    task_id = "ssh-install-test-disconnect"
+    _install_task(task_id)
+
+    def fake_stream(config_id: str, use_cn_mirror: bool = True):
+        yield {"status": "running", "label": "step 1", "message": "cloning"}
+        yield {"status": "running", "label": "step 2", "message": "installing"}
+
+    monkeypatch.setattr(server, "_install_leforge_stream", fake_stream)
+    try:
+        gen = server._stream_install_events(task_id, "cfg-disconnect", True)
+        assert next(gen).startswith("data: ")
+        gen.close()  # what Starlette does when the client goes away
+
+        task = server.task_tracker.get(task_id)
+        assert task is not None
+        assert task.status == "failed"
+        assert "中断" in task.message
+    finally:
+        server.task_tracker.remove(task_id)
+
+
+def test_install_stream_marks_task_done_on_completion(monkeypatch) -> None:
+    from leforge import server
+
+    task_id = "ssh-install-test-complete"
+    _install_task(task_id)
+
+    def fake_stream(config_id: str, use_cn_mirror: bool = True):
+        yield {"status": "done", "label": "verify", "message": "ok", "step": 4, "total_steps": 4}
+
+    monkeypatch.setattr(server, "_install_leforge_stream", fake_stream)
+    try:
+        frames = list(server._stream_install_events(task_id, "cfg-complete", True))
+        assert len(frames) == 1
+
+        task = server.task_tracker.get(task_id)
+        assert task is not None
+        # A step-level "done" must not end the task early; the stream end does.
+        assert task.status == "done"
+        assert task.message == "Complete"
+    finally:
+        server.task_tracker.remove(task_id)
+
+
+def test_install_stream_failure_is_recorded(monkeypatch) -> None:
+    from leforge import server
+
+    task_id = "ssh-install-test-error"
+    _install_task(task_id)
+
+    def fake_stream(config_id: str, use_cn_mirror: bool = True):
+        yield {"status": "running", "label": "step 1", "message": "cloning"}
+        raise RuntimeError("pod unreachable")
+
+    monkeypatch.setattr(server, "_install_leforge_stream", fake_stream)
+    try:
+        with pytest.raises(RuntimeError, match="pod unreachable"):
+            list(server._stream_install_events(task_id, "cfg-error", True))
+
+        task = server.task_tracker.get(task_id)
+        assert task is not None
+        assert task.status == "failed"
+        assert "pod unreachable" in task.message
+    finally:
+        server.task_tracker.remove(task_id)
+
+
+def test_install_endpoint_accepts_retry_after_failed_task(client, monkeypatch) -> None:
+    """A failed task must not keep the target locked with 409."""
+    from leforge import server
+
+    task_id = "ssh-install-cfg-retry"
+    _install_task(task_id)
+    server.task_tracker.update(task_id, status="failed", message="previous attempt failed")
+
+    def fake_stream(config_id: str, use_cn_mirror: bool = True):
+        yield {"status": "running", "label": "step 1", "message": "cloning"}
+
+    monkeypatch.setattr(server, "_install_leforge_stream", fake_stream)
+    try:
+        response = client.post(
+            "/ssh-configs/install-lerobot", json={"config_id": "cfg-retry"}
+        )
+        assert response.status_code == 200
+        assert "data:" in response.text
+    finally:
+        server.task_tracker.remove(task_id)

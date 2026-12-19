@@ -2,6 +2,7 @@
 # 启动 LeForge（代码与环境均来自本仓库）
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="$DIR/../LeForge_venv"; [[ -d "$VENV" ]] || VENV="$DIR/venv"
+[[ -d "$VENV" ]] || VENV="$DIR/leforge-env"
 [[ -d "$VENV" ]] || VENV="$DIR/lerobot-env"
 [[ -d "$VENV" ]] || { echo "[ERROR] 未找到环境，先跑 install.sh"; exit 1; }
 

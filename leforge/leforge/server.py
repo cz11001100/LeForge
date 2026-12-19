@@ -245,9 +245,39 @@ app.add_middleware(
 
 FRONTEND_DIST = Path(__file__).parent.parent / "frontend" / "dist"
 
-# Get the path to the lerobot root directory (3 levels up from this script)
-LEROBOT_PATH = str(Path(__file__).parent.parent.parent.parent)
-logger.info(f"LeRobot path: {LEROBOT_PATH}")
+def _resolve_lerobot_root() -> Path:
+    """Locate the lerobot checkout this interpreter actually imports.
+
+    A relative guess is unreliable: the repo can live anywhere and lerobot is
+    normally installed editable from a sibling checkout. Prefer the resolved
+    package spec (no import, so we don't pay for torch at startup) and fall
+    back to the sibling directory layout.
+    """
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("lerobot")
+    except (ImportError, ValueError):
+        spec = None
+    if spec is not None and spec.origin:
+        origin = Path(spec.origin).resolve()
+        parts = {p.lower() for p in origin.parts}
+        if "site-packages" in parts or "dist-packages" in parts:
+            # Installed as a plain package, not editable: the package directory
+            # is the honest answer (there is no repository root to report).
+            return origin.parent
+        # src/lerobot/__init__.py and lerobot/__init__.py both resolve to the
+        # repository root two levels up.
+        return origin.parents[2]
+
+    sibling = Path(__file__).resolve().parents[3] / "lerobot"
+    if sibling.is_dir():
+        return sibling
+    return Path(__file__).resolve().parents[2]
+
+
+LEROBOT_PATH = str(_resolve_lerobot_root())
+logger.info("LeRobot path: %s", LEROBOT_PATH)
 
 
 class ConnectionManager:
@@ -953,7 +983,17 @@ def start_recording(request: RecordingRequest):
 def stop_recording():
     """Stop the current recording session"""
     result = handle_stop_recording()
-    task_tracker.update("recording", status="done", message="Recording completed")
+    # Only advance the task when the stop was actually accepted. Otherwise a
+    # leftover "running" task from a failed start would be marked completed
+    # even though no session exists.
+    if result.get("success"):
+        task_tracker.update("recording", status="done", message="Recording completed")
+    else:
+        task_tracker.update(
+            "recording",
+            status="failed",
+            message=str(result.get("message") or "Stop recording failed"),
+        )
     return result
 
 
@@ -2108,11 +2148,58 @@ def ssh_download_reward_model(body: SSHRewardModelBody):
     return _start_reward_model_download(body.config_id, use_cn_mirror=body.use_cn_mirror)
 
 
+def _stream_install_events(task_id: str, config_id: str, use_cn_mirror: bool):
+    """Yield install SSE frames while keeping the tracked task in step.
+
+    One-click LeForge install: clone the repo on the pod and run its install.sh,
+    so the remote trains with this repository's patched lerobot (SDPA attention,
+    transformers pin) instead of a separately pip-installed PyPI build.
+
+    Every exit path must leave the task in a terminal state: a stream that stops
+    without one stays "running" forever, and every later install for the same
+    target is then rejected with 409 until the server restarts.
+    """
+    import json as _json
+
+    try:
+        for update in _install_leforge_stream(config_id, use_cn_mirror):
+            # A step-level "done" means one step finished, not the whole task —
+            # forwarding it would mark the task complete mid-install and the
+            # banner would vanish with no feedback.
+            task_status = "failed" if update.get("status") == "failed" else "running"
+            task_tracker.update(
+                task_id,
+                status=task_status,
+                label=update.get("label", ""),
+                message=update.get("message", ""),
+                metadata={"step": update.get("step"), "total_steps": update.get("total_steps")},
+            )
+            yield f"data: {_json.dumps(update)}\n\n"
+        task = task_tracker.get(task_id)
+        if task is not None and task.status == "running":
+            task_tracker.update(task_id, status="done", message="Complete")
+    except GeneratorExit:
+        # The client closed the tab or navigated away mid-install.
+        task_tracker.update(
+            task_id,
+            status="failed",
+            message="安装流已中断（客户端断开），请重试",
+        )
+        raise
+    except Exception as exc:  # noqa: BLE001 - reported through the task tracker
+        logger.exception("SSH install stream failed")
+        task_tracker.update(task_id, status="failed", message=f"安装失败：{exc}")
+        raise
+    finally:
+        # Safety net for exits that never reached either branch above.
+        task = task_tracker.get(task_id)
+        if task is not None and task.status == "running":
+            task_tracker.update(task_id, status="failed", message="安装未正常结束")
+
+
 @app.post("/ssh-configs/install-lerobot")
 def ssh_install_lerobot(body: SSHInstallBody):
     """Install lerobot on the remote machine via pip (SSE streaming)."""
-    import json as _json
-
     task_id = f"ssh-install-{body.config_id}"
     # Guard against concurrent installs of the same target: two streams race
     # on the remote pip/dpkg locks and each restarts the other's downloads.
@@ -2133,28 +2220,10 @@ def ssh_install_lerobot(body: SSHInstallBody):
         },
     )
 
-    def event_stream():
-        # One-click LeForge install: clone the repo on the pod and run its
-        # install.sh, so the remote trains with this repository's patched
-        # lerobot (SDPA attention, transformers pin) instead of a separately
-        # pip-installed PyPI build.
-        for update in _install_leforge_stream(body.config_id, body.use_cn_mirror):
-            # A step-level "done" means one step finished, not the whole task —
-            # forwarding it would mark the task complete mid-install and the
-            # banner would vanish with no feedback.
-            task_status = "failed" if update.get("status") == "failed" else "running"
-            task_tracker.update(
-                task_id,
-                status=task_status,
-                label=update.get("label", ""),
-                message=update.get("message", ""),
-                metadata={"step": update.get("step"), "total_steps": update.get("total_steps")},
-            )
-            yield f"data: {_json.dumps(update)}\n\n"
-        if task_tracker.get(task_id) and task_tracker.get(task_id).status == "running":
-            task_tracker.update(task_id, status="done", message="Complete")
-
-    return StreamingResponse(event_stream(), media_type="text/event-stream")
+    return StreamingResponse(
+        _stream_install_events(task_id, body.config_id, body.use_cn_mirror),
+        media_type="text/event-stream",
+    )
 
 
 # ============================================================================

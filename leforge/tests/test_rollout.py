@@ -42,6 +42,7 @@ def _reset_rollout_globals(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rollout, "_inference_current_run", 0)
     monkeypatch.setattr(rollout, "_inference_restart_config", {})
     monkeypatch.setattr(rollout, "_inference_setup_retries", 0)
+    monkeypatch.setattr(rollout, "_inference_start_cancel", False)
     monkeypatch.setattr(rollout, "_inference_last_exit_at", 0.0)
 
 
@@ -464,6 +465,63 @@ def test_handle_start_inference_closes_log_when_popen_fails(monkeypatch, tmp_pat
     assert rollout.inference_active is False
 
 
+def test_stop_during_startup_cancels_before_popen(monkeypatch, tmp_path) -> None:
+    """A stop in the claim→Popen window must not leave an unstoppable child."""
+    from leforge import rollout
+
+    popen_calls: list = []
+
+    def stop_from_setup(cfg):
+        stopped = rollout.handle_stop_inference()
+        assert stopped["success"] is True
+        return "robot_a"
+
+    monkeypatch.setattr(rollout, "setup_follower_calibration_file", stop_from_setup)
+    monkeypatch.setattr(rollout, "_resolve_policy_path", lambda ref: str(tmp_path / "model"))
+    monkeypatch.setattr(rollout.subprocess, "Popen", lambda *a, **kw: popen_calls.append((a, kw)))
+
+    result = rollout.handle_start_inference(_stub_request())
+
+    assert result["success"] is False
+    assert result["status_code"] == 409
+    assert "cancel" in result["message"].lower()
+    assert popen_calls == [], "Popen must not run after a stop request"
+    assert rollout.inference_active is False
+    assert rollout._inference_start_cancel is False
+
+
+def test_status_reports_starting_window(monkeypatch) -> None:
+    from leforge import rollout
+
+    monkeypatch.setattr(rollout, "inference_active", True)
+    monkeypatch.setattr(rollout, "_inference_proc", None)
+    assert rollout.handle_inference_status()["starting"] is True
+
+
+def test_pid_alive_on_windows_does_not_signal_process(monkeypatch) -> None:
+    import os
+    import types
+
+    from leforge.rollout_eval import _pid_alive
+
+    killed: list = []
+
+    def forbidden_kill(*args, **kwargs):
+        killed.append(args)
+        raise AssertionError("os.kill must not be used as a Windows liveness probe")
+
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(os, "kill", forbidden_kill)
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "psutil",
+        types.SimpleNamespace(pid_exists=lambda pid: pid == 4242),
+    )
+    assert _pid_alive(4242) is True
+    assert _pid_alive(999) is False
+    assert killed == []
+
+
 def test_classify_outcome_ok_warns_and_fails() -> None:
     from leforge.rollout import _classify_outcome
 
@@ -630,3 +688,80 @@ def test_apply_v4l2_camera_controls_registers_manual_controls(monkeypatch) -> No
     rollout._apply_v4l2_camera_controls(cameras)
     assert seen["configure"] == cameras
     assert applied == [("/dev/video6", "wrist")]
+
+
+# ---------------------------------------------------------------------------
+# Remote inference (LeRobot 0.7 Zenoh)
+# ---------------------------------------------------------------------------
+
+
+def test_remote_inference_args_builds_zenoh_flags() -> None:
+    from leforge.rollout import _remote_inference_args
+
+    args = _remote_inference_args(
+        endpoint="tcp/192.168.1.50:7447",
+        deployment="leforge_act",
+        semantics="leforge_so100_act_v1",
+        mode="rtc_guided",
+        zenoh_config_path="/path/to/zenoh.json5",
+    )
+    args_set = set(args)
+    assert "--inference.type=remote" in args_set
+    assert "--inference.endpoint=tcp/192.168.1.50:7447" in args_set
+    assert "--inference.deployment=leforge_act" in args_set
+    assert "--inference.semantics=leforge_so100_act_v1" in args_set
+    assert "--inference.mode=rtc_guided" in args_set
+    assert "--inference.zenoh_config_path=/path/to/zenoh.json5" in args_set
+    # Remote mode must never carry local policy config.
+    assert not any(a.startswith("--policy") or a.startswith("--device") for a in args)
+
+
+def test_remote_inference_args_requires_deployment_and_semantics() -> None:
+    from leforge.rollout import _remote_inference_args
+
+    with pytest.raises(ValueError):
+        _remote_inference_args("tcp/127.0.0.1:7447", "", "semantics")
+    with pytest.raises(ValueError):
+        _remote_inference_args("tcp/127.0.0.1:7447", "deployment", "")
+
+
+def test_remote_inference_args_rejects_unknown_mode() -> None:
+    from leforge.rollout import _remote_inference_args
+
+    with pytest.raises(ValueError):
+        _remote_inference_args("tcp/127.0.0.1:7447", "d", "s", mode="bogus")
+
+
+def test_remote_inference_args_omits_optional_zenoh_config_when_empty() -> None:
+    from leforge.rollout import _remote_inference_args
+
+    args = _remote_inference_args("tcp/127.0.0.1:7447", "d", "s")
+    assert not any("zenoh_config_path" in a for a in args)
+
+
+def test_remote_request_defaults() -> None:
+    from leforge.rollout import InferenceRequest
+
+    req = InferenceRequest(
+        follower_port="/dev/ttyUSB0",
+        follower_config="robot_a",
+        policy_ref="user/repo@checkpoints/000050",
+    )
+    assert req.remote_enabled is False
+    assert req.remote_endpoint == "tcp/127.0.0.1:7447"
+    assert req.remote_mode == "chunk"
+
+
+def test_remote_status_fields() -> None:
+    from leforge.rollout import _smoothing_status_fields
+
+    fields = _smoothing_status_fields({
+        "remote_enabled": True,
+        "remote_endpoint": "tcp/192.168.1.50:7447",
+        "remote_deployment": "leforge_act",
+        "remote_mode": "chunk",
+    })
+    assert fields["remote_enabled"] is True
+    assert fields["remote_deployment"] == "leforge_act"
+    assert fields["remote_endpoint"] == "tcp/192.168.1.50:7447"
+    assert fields["remote_mode"] == "chunk"

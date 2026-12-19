@@ -1004,11 +1004,24 @@ def _read_log_tail(path: str, limit: int = 65536) -> str:
 
 
 def _pid_alive(pid: int) -> bool:
+    """Check whether a scoring subprocess still exists.
+
+    On Windows ``os.kill(pid, 0)`` is *not* a liveness probe: it calls
+    TerminateProcess and would kill the scorer we are polling. See the same
+    guard in ``jobs._pid_alive``.
+    """
     import os
 
+    if os.name == "nt":
+        try:
+            import psutil
+
+            return psutil.pid_exists(pid)
+        except Exception:  # noqa: BLE001 — never let a poll kill or crash
+            return False
     try:
         os.kill(pid, 0)
-    except OSError:
+    except (ProcessLookupError, PermissionError):
         return False
     return True
 

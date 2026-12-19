@@ -65,7 +65,15 @@ node_modules/
 /coverage/
 
 # install.sh 建的环境目录（必须忽略，否则会把整个 venv 提交进仓库）
+/leforge-env/
+# 旧名，改名前的环境备份还在本地；确认可删后从 git status 移除此行即可
 /lerobot-env/
+
+# uv 构建 lerobot 时在其源码目录里留下的 wheel 产物（不是源码）
+/lerobot/build/
 
 # Qoder 本地会话/技能配置，不入库
 /.qoder/
+
+# 本地 agent 会话记忆，不入库
+/.workbuddy/

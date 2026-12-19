@@ -23,7 +23,9 @@ const BASE_DELAY_MS = 300;
 // won't fix themselves on a retimed retry — those recover via `devicechange`.
 const TRANSIENT_ERRORS = new Set(["NotReadableError", "AbortError"]);
 
-export function useCameraStream(deviceId: string, paused: boolean) {
+/** `deviceId` is undefined when the caller has no local camera to show (e.g. a
+ * network feed owns that slot); the effect then parks in the error state. */
+export function useCameraStream(deviceId: string | undefined, paused: boolean) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [hasError, setHasError] = useState(false);
   // Bumping this forces the stream effect to re-run (a clean retry).
