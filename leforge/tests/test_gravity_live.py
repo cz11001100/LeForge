@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from leforge.gravity_live import (
@@ -149,3 +150,92 @@ def test_worker_restores_after_p_write_failure(tmp_path, monkeypatch):
     assert backup.pending() is None
     assert 'lost acknowledgement' in live.handle_gravity_live_status()['error']
     live._set_state(error=None, recovery=None)
+
+
+def test_observe_mode_never_commands_torque_or_goal(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import leforge.gravity_live as live
+    from leforge import gravity_servo_backup as backup
+    monkeypatch.setattr(backup, 'BACKUP', tmp_path / 'backup.json')
+    class Bus:
+        calibration = {m: SimpleNamespace(range_min=0, range_max=4095) for m in live._ALL_JOINTS}
+        count = 0
+        def sync_read(self, *args, **kwargs):
+            self.count += 1
+            if self.count == 2: live._stop_event.set()
+            return {m: 10.0 for m in live._ALL_JOINTS}
+        def sync_write(self, *args, **kwargs): raise AssertionError('unexpected write')
+        def enable_torque(self, *args): raise AssertionError('unexpected torque')
+        def resolution(self, *args): return 4096
+    class Leader:
+        is_connected = True
+        def __init__(self, *args): self.bus = Bus()
+        def connect(self, **kwargs): pass
+        def disconnect(self): pass
+    monkeypatch.setattr(live, 'SO101Leader', Leader)
+    monkeypatch.setattr(live, 'setup_leader_calibration_file', lambda *args: None)
+    live._stop_event.clear()
+    settings = {m: live.JointMapping(p_coefficient=16) for m in live._BODY_JOINTS}
+    live._worker('port', 'config', settings, observe_only=True)
+    assert live.handle_gravity_live_status()['error'] is None
+    assert backup.pending() is None
+    assert live.handle_gravity_live_status()['joints']['shoulder_lift']['model_deg'] == 10
+    live._stop_event.clear()
+
+
+def test_trial_uses_only_bounded_servo_offsets(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import leforge.gravity_live as live
+    from leforge import gravity_servo_backup as backup, gravity_calibration as empirical
+    monkeypatch.setattr(backup, 'BACKUP', tmp_path / 'backup.json')
+    monkeypatch.setattr(empirical, 'PROFILE_DIR', tmp_path / 'profiles')
+    class Bus:
+        calibration = {m: SimpleNamespace(id=i, drive_mode=0, homing_offset=0, range_min=0, range_max=4095) for i, m in enumerate(live._ALL_JOINTS)}
+        def __init__(self): self.writes = []
+        def sync_read(self, *a, **kw): return {m: 0.0 for m in live._ALL_JOINTS}
+        def sync_write(self, name, values, **kw):
+            self.writes.append(values)
+            if len(self.writes) == 2: live._stop_event.set()
+        def read(self, *a, **kw): return 16
+        def enable_torque(self, *a): pass
+        def disable_torque(self, *a): pass
+        def resolution(self, *a): return 4096
+    bus = Bus()
+    class Leader:
+        is_connected = True
+        def __init__(self, *a): self.bus = bus
+        def connect(self, **kw): pass
+        def disconnect(self): pass
+    monkeypatch.setattr(live, 'SO101Leader', Leader)
+    monkeypatch.setattr(live, 'setup_leader_calibration_file', lambda *a: None)
+    monkeypatch.setattr(live, 'gravity_torques', lambda q: {m: 100 for m in live._LOADED_JOINTS})
+    live._stop_event.clear()
+    settings = {m: live.JointMapping() for m in live._BODY_JOINTS}
+    live._worker('p', 'c', settings, empirical_mode='trial', trial_offsets={'shoulder_lift': 1})
+    assert bus.writes[-1]['shoulder_lift'] == pytest.approx(0.05)
+    assert bus.writes[-1]['elbow_flex'] == 0
+    assert live.handle_gravity_live_status()['error'] is None
+    live._stop_event.clear()
+
+
+def test_profile_rejects_changed_calibration_before_motor_enable(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import leforge.gravity_live as live
+    from leforge import gravity_servo_backup as backup, gravity_calibration as empirical
+    monkeypatch.setattr(backup, 'BACKUP', tmp_path / 'backup.json')
+    class Bus:
+        calibration = {m: SimpleNamespace(id=i, drive_mode=0, homing_offset=0, range_min=0, range_max=4095) for i, m in enumerate(live._ALL_JOINTS)}
+        def read(self, *a, **kw): return 16
+        def enable_torque(self, *a): raise AssertionError('must not enable')
+    class Leader:
+        is_connected = True
+        def __init__(self, *a): self.bus = Bus()
+        def connect(self, **kw): pass
+        def disconnect(self): pass
+    monkeypatch.setattr(live, 'SO101Leader', Leader)
+    monkeypatch.setattr(live, 'setup_leader_calibration_file', lambda *a: None)
+    monkeypatch.setattr(empirical, 'load', lambda *a: {'calibration_hash': 'old'})
+    settings = {m: live.JointMapping() for m in live._BODY_JOINTS}
+    live._worker('p', 'c', settings, empirical_mode='profile')
+    assert '未找到匹配' in live.handle_gravity_live_status()['error']
+    live._set_state(error=None)

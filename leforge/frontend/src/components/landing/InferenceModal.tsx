@@ -40,6 +40,8 @@ import {
 import ResumeDatasetPicker from "@/components/landing/ResumeDatasetPicker";
 import CheckpointDropdown from "@/components/jobs/CheckpointDropdown";
 import { ModelVariant } from "@/lib/modelGroups";
+import { datasetMatchesBoard } from "@/lib/boardData";
+import { getWorldMode } from "@/lib/worldMode";
 import { useAvailableCameras } from "@/hooks/useAvailableCameras";
 import { useCameraStream } from "@/hooks/useCameraStream";
 
@@ -220,7 +222,11 @@ const InferenceModal: React.FC<Props> = ({
     let cancelled = false;
     setCaptureDatasetsLoading(true);
     listRolloutDatasets(baseUrl, fetchWithHeaders)
-      .then((list) => !cancelled && setCaptureDatasets(list))
+      .then((list) => {
+        if (cancelled) return;
+        const board = getWorldMode();
+        setCaptureDatasets(list.filter((d) => datasetMatchesBoard(d.repo_id, board)));
+      })
       .catch(() => !cancelled && setCaptureDatasets([]))
       .finally(() => !cancelled && setCaptureDatasetsLoading(false));
     return () => {

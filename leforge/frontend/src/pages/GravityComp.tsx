@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, Loader2, Scale } from "lucide-react";
 import { useApi } from "@/contexts/ApiContext";
 import { apiRequest } from "@/lib/apiClient";
@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import Logo from "@/components/Logo";
+import GravityLivePanel from "@/components/GravityLivePanel";
 
 interface JointInfo {
   name: string;
@@ -148,8 +149,12 @@ const Stat: React.FC<{ label: string; value: string }> = ({ label, value }) => (
 
 const GravityComp: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const selected = location.state as { leader_port?: string; leader_config?: string } | null;
   const { baseUrl, fetchWithHeaders } = useApi();
 
+  const [workspace, setWorkspace] = useState<"live" | "spring">("live");
+  const [liveActive, setLiveActive] = useState(false);
   const [joints, setJoints] = useState<JointInfo[]>([]);
   const [joint, setJoint] = useState<string>("shoulder_lift");
   const [minDeg, setMinDeg] = useState<number>(0);
@@ -220,6 +225,15 @@ const GravityComp: React.FC = () => {
           </div>
         </div>
 
+        <div className="mb-6 flex flex-wrap gap-2 rounded-xl border border-sky-300 bg-sky-100/70 p-1.5 w-fit" role="group" aria-label="重力补偿方式">
+          <Button variant={workspace === "live" ? "default" : "ghost"} onClick={() => setWorkspace("live")} aria-pressed={workspace === "live"}>实时补偿与标定</Button>
+          <Button variant={workspace === "spring" ? "default" : "ghost"} onClick={() => setWorkspace("spring")} aria-pressed={workspace === "spring"}>弹簧求解</Button>
+        </div>
+        <div hidden={workspace !== "live"}>
+          <GravityLivePanel initialPort={selected?.leader_port} initialConfig={selected?.leader_config} onActiveChange={setLiveActive} />
+        </div>
+        <div hidden={workspace !== "spring"}>
+        {liveActive && <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900"><span>实时补偿仍在运行。</span><Button size="sm" variant="outline" onClick={() => setWorkspace("live")}>返回实时控制</Button></div>}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm lg:col-span-1">
             <CardHeader>
@@ -366,6 +380,7 @@ const GravityComp: React.FC = () => {
             </Card>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import threading
@@ -20,6 +21,7 @@ from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
 
 from .gravity_comp import gravity_torques
 from . import gravity_servo_backup as backup
+from . import gravity_calibration as empirical
 from .utils.config import setup_leader_calibration_file
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,9 @@ class GravityLiveStartRequest(BaseModel):
     joint_settings: dict[str, JointMapping] = Field(default_factory=dict)
     gain_deg_per_nm: float = Field(default=3.0, ge=0.0, le=20.0)
     restore_only: bool = False
+    observe_only: bool = False
+    empirical_mode: Literal["off", "trial", "profile"] = "off"
+    trial_offsets: dict[str, float] = Field(default_factory=dict)
 
 
 class GravityLiveGainRequest(BaseModel):
@@ -56,6 +61,8 @@ _active = False
 _stop_event = threading.Event()
 _state: dict[str, Any] = {
     "active": False,
+    "observe_supported": True,
+    "empirical_supported": True,
     "port": "",
     "gain_deg_per_nm": 3.0,
     "hz": 0.0,
@@ -69,7 +76,7 @@ def _set_state(**kw: Any) -> None:
         _state.update(kw)
 
 
-def _worker(port: str, config_file: str, settings: dict[str, JointMapping], restore_only: bool = False) -> None:
+def _worker(port: str, config_file: str, settings: dict[str, JointMapping], restore_only: bool = False, observe_only: bool = False, empirical_mode: str = "off", trial_offsets: dict[str, float] | None = None) -> None:
     global _active, _thread
     leader = None
     bus = None
@@ -86,6 +93,14 @@ def _worker(port: str, config_file: str, settings: dict[str, JointMapping], rest
         if missing:
             raise RuntimeError(f"leader 缺少标定：{', '.join(missing)}")
 
+        fingerprint = None
+        if empirical_mode != "off":
+            p_values = {m: int(bus.read('P_Coefficient', m, normalize=False, num_retry=2)) for m in empirical.JOINTS}
+            fingerprint = hashlib.sha256((empirical.calibration_hash(cal) + repr(sorted(p_values.items()))).encode()).hexdigest()
+        profile = empirical.load(port, config_file) if empirical_mode == 'profile' else None
+        if empirical_mode == 'profile' and (profile is None or profile.get('calibration_hash') != fingerprint):
+            raise RuntimeError('未找到匹配当前舵机标定的补偿曲线，请重新采样')
+        _set_state(calibration_hash=fingerprint)
         if restore_only:
             if not backup.restore(bus, port, config_file):
                 raise RuntimeError('没有待恢复的舵机参数')
@@ -93,7 +108,7 @@ def _worker(port: str, config_file: str, settings: dict[str, JointMapping], rest
             return
         if backup.pending():
             raise RuntimeError('存在未恢复备份，请连接原机械臂并先点击恢复参数')
-        requested = {m: settings[m].p_coefficient for m in _LOADED_JOINTS if settings[m].p_coefficient is not None}
+        requested = {} if observe_only else {m: settings[m].p_coefficient for m in _LOADED_JOINTS if settings[m].p_coefficient is not None}
         if requested:
             original = {m: int(bus.read('P_Coefficient', m, normalize=False, num_retry=2)) for m in requested}
             backup.save_backup(port, config_file, original)
@@ -106,9 +121,10 @@ def _worker(port: str, config_file: str, settings: dict[str, JointMapping], rest
             _set_state(recovery='P 系数写入并读回验证成功；停止时恢复原值', p_values={m: {'original': original[m], 'applied': requested[m]} for m in requested})
 
         present = bus.sync_read("Present_Position", _ALL_JOINTS, normalize=True, num_retry=2)
-        bus.sync_write("Goal_Position", {m: present[m] for m in _LOADED_JOINTS}, normalize=True)
-        enabled = True
-        bus.enable_torque(list(_LOADED_JOINTS))
+        if not observe_only:
+            bus.sync_write("Goal_Position", {m: present[m] for m in _LOADED_JOINTS}, normalize=True)
+            enabled = True
+            bus.enable_torque(list(_LOADED_JOINTS))
 
         max_res = bus.resolution("sts3215") - 1
         deg_lim: dict[str, tuple[float, float]] = {}
@@ -119,34 +135,54 @@ def _worker(port: str, config_file: str, settings: dict[str, JointMapping], rest
                 (cal[m].range_max - mid) * 360 / max_res,
             )
 
+        previous_delta = {m: 0.0 for m in _LOADED_JOINTS}
+        stable_since = time.monotonic()
+        stable_position = None
         period = 1.0 / _LOOP_HZ
         next_t = time.perf_counter()
         hz = 0.0
         while not _stop_event.is_set():
             t0 = time.perf_counter()
             pos = bus.sync_read("Present_Position", _ALL_JOINTS, normalize=True, num_retry=2)
+            if stable_position is None or any(abs(pos[m] - stable_position[m]) > 0.5 for m in _BODY_JOINTS):
+                stable_position = dict(pos)
+                stable_since = time.monotonic()
             q_rad = {m: math.radians(settings[m].direction * (pos[m] - settings[m].zero_deg)) for m in _BODY_JOINTS}
             taus = gravity_torques(q_rad)
+            empirical_values = empirical.evaluate(profile, pos) if profile else None
             goals: dict[str, float] = {}
             joints_out: dict[str, dict[str, float]] = {}
             for m in _LOADED_JOINTS:
                 tau = taus.get(m, 0.0)
                 raw_delta = -settings[m].direction * settings[m].gain_deg_per_nm * tau
+                if empirical_mode == 'trial':
+                    raw_delta = (trial_offsets or {}).get(m, 0.0)
+                elif empirical_mode == 'profile':
+                    raw_delta = (empirical_values or {}).get(m, 0.0)
                 delta = max(-_MAX_OFFSET_DEG, min(_MAX_OFFSET_DEG, raw_delta))
+                if empirical_mode != 'off':
+                    delta = max(previous_delta[m] - 0.05, min(previous_delta[m] + 0.05, delta))
+                    previous_delta[m] = delta
                 lo, hi = deg_lim[m]
-                goals[m] = max(lo, min(hi, pos[m] + delta))
+                # Out-of-range readings must not command a jump toward the calibrated range.
+                goals[m] = pos[m] if not lo <= pos[m] <= hi else max(lo, min(hi, pos[m] + delta))
                 joints_out[m] = {
                     "deg": round(float(pos[m]), 2),
                     "torque_nm": round(float(tau), 4),
                     "offset_deg": round(float(goals[m] - pos[m]), 3),
                     "requested_offset_deg": round(float(raw_delta), 3),
                     "offset_limited": abs(raw_delta) > _MAX_OFFSET_DEG,
-                    "position_limited": not lo <= pos[m] + delta <= hi,
+                    "position_limited": not lo <= pos[m] <= hi or not lo <= pos[m] + delta <= hi,
                 }
-            bus.sync_write("Goal_Position", goals, normalize=True)
+            if not observe_only:
+                bus.sync_write("Goal_Position", goals, normalize=True)
+            for m in _BODY_JOINTS:
+                if m not in joints_out:
+                    joints_out[m] = {"deg": round(float(pos[m]), 2)}
+                joints_out[m]["model_deg"] = round(math.degrees(q_rad[m]), 2)
 
             hz = 0.8 * hz + 0.2 / max(t0 - next_t + period, 1e-3)
-            _set_state(active=True, hz=round(hz, 1), joints=joints_out, error=None)
+            _set_state(active=True, hz=round(hz, 1), joints=joints_out, error=None, observe_only=observe_only, empirical_in_range=empirical_values is not None if empirical_mode == "profile" else None, sample_stable=(time.monotonic() - stable_since >= 1.0))
             next_t += period
             sleep = next_t - time.perf_counter()
             if sleep > 0:
@@ -199,6 +235,12 @@ def handle_gravity_live_start(request: GravityLiveStartRequest) -> dict[str, Any
         raise HTTPException(status_code=422, detail="需要串口 port")
     if not request.config_file:
         raise HTTPException(status_code=422, detail="需要 leader 标定配置 config_file")
+    if request.observe_only and request.empirical_mode != 'off':
+        raise HTTPException(status_code=422, detail='观察模式不能启用试验或曲线')
+    if request.empirical_mode != 'off' and any(x.p_coefficient is not None for x in request.joint_settings.values()):
+        raise HTTPException(status_code=422, detail='标定和曲线模式不能修改舵机 P 系数')
+    if set(request.trial_offsets) - set(empirical.JOINTS) or any(not math.isfinite(v) or abs(v) > 2 for v in request.trial_offsets.values()):
+        raise HTTPException(status_code=422, detail='试验偏置限肩肘且不超过 ±2°')
     unknown = set(request.joint_settings) - set(_BODY_JOINTS)
     if unknown:
         raise HTTPException(status_code=422, detail=f"未知关节: {sorted(unknown)}")
@@ -216,11 +258,15 @@ def handle_gravity_live_start(request: GravityLiveStartRequest) -> dict[str, Any
             joints={},
             recovery=None,
             p_values={},
+            observe_only=request.observe_only,
+            empirical_mode=request.empirical_mode,
+            config_file=request.config_file,
+            empirical_in_range=None,
         )
         _active = True
         _thread = threading.Thread(
             target=_worker,
-            args=(request.port, request.config_file, settings, request.restore_only),
+            args=(request.port, request.config_file, settings, request.restore_only, request.observe_only, request.empirical_mode, request.trial_offsets),
             daemon=True,
             name="gravity-live",
         )
@@ -245,3 +291,25 @@ def handle_gravity_live_gain(request: GravityLiveGainRequest) -> dict[str, Any]:
         raise HTTPException(status_code=409, detail="请停止后设置各关节增益")
     _set_state(gain_deg_per_nm=request.gain_deg_per_nm)
     return {"success": True, "gain_deg_per_nm": request.gain_deg_per_nm}
+
+
+class EmpiricalFitRequest(BaseModel):
+    port: str
+    config_file: str
+    calibration_hash: str
+    directions: dict[str, int]
+    samples: list[dict[str, Any]] = Field(min_length=6, max_length=100)
+
+
+def handle_empirical_fit(request: EmpiricalFitRequest) -> dict[str, Any]:
+    with _lock:
+        if _active:
+            raise HTTPException(status_code=409, detail='先停止补偿再拟合')
+        if (request.port != _state.get('port') or request.config_file != _state.get('config_file') or not request.calibration_hash or request.calibration_hash != _state.get('calibration_hash')):
+            raise HTTPException(status_code=422, detail='设备标定与采样会话不一致')
+    try:
+        profile = empirical.fit(request.samples, request.port, request.config_file, request.calibration_hash, request.directions)
+        empirical.save(profile)
+        return {'success': True, 'rmse_deg': profile['rmse_deg'], 'sample_count': len(profile['samples'])}
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

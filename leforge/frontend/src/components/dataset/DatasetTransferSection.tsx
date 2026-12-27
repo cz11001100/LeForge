@@ -17,6 +17,8 @@ import { Label } from "@/components/ui/label";
 import { useApi } from "@/contexts/ApiContext";
 import { useToast } from "@/hooks/use-toast";
 import { useDatasets } from "@/hooks/useDatasets";
+import { datasetMatchesBoard } from "@/lib/boardData";
+import { getWorldMode } from "@/lib/worldMode";
 
 interface FormatInfo {
   key: string;
@@ -120,7 +122,8 @@ const DatasetTransferSection: React.FC = () => {
       datasets.filter(
         (d) =>
           (d.source === "local" || d.source === "both") &&
-          !d.repo_id.includes("__bak_"),
+          !d.repo_id.includes("__bak_") &&
+          datasetMatchesBoard(d.repo_id, getWorldMode()),
       ),
     [datasets],
   );

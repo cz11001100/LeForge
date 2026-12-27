@@ -226,7 +226,14 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                     <code>_</code>.
                   </p>
                   {datasetName &&
-                    (auth.status === "authenticated" ? (
+                    (backend === "sim" ? (
+                      <p className="text-xs text-slate-600">
+                        Will be saved as{" "}
+                        <span className="text-slate-700 font-mono">
+                          local/{datasetName}
+                        </span>
+                      </p>
+                    ) : auth.status === "authenticated" ? (
                       <p className="text-xs text-slate-600">
                         Will be saved as{" "}
                         <span className="text-slate-700 font-mono">

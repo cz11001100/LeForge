@@ -29,7 +29,6 @@ import {
   Circle,
   Camera,
   ShieldQuestion,
-  Scale,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import Logo from "@/components/Logo";
@@ -63,21 +62,6 @@ interface CalibrationRequest {
   port: string;
   config_file: string;
   robot_name: string | null;
-}
-
-interface GravityLiveStatus {
-  active: boolean;
-  error: string | null;
-  gain_deg_per_nm: number;
-  hz: number;
-  backup_pending?: boolean;
-  backup_device?: { port: string; config_file: string } | null;
-  recovery?: string | null;
-  p_values?: Record<string, {original: number; applied: number}>;
-  joints: Record<
-    string,
-    { deg: number; torque_nm: number; offset_deg: number; requested_offset_deg: number; offset_limited: boolean; position_limited: boolean }
-  >;
 }
 
 interface RobotRecord {
@@ -209,123 +193,6 @@ const Calibration = () => {
     }
   );
   const [isPolling, setIsPolling] = useState(false);
-
-  const [gravityLive, setGravityLive] = useState<GravityLiveStatus>({
-    active: false,
-    error: null,
-    gain_deg_per_nm: 3.0,
-    hz: 0,
-    joints: {},
-  });
-  const gravityJoints = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"] as const;
-  const [jointSettings, setJointSettings] = useState<Record<string, {gain_deg_per_nm: number; zero_deg: number; direction: number; p_coefficient?: number}>>(() => Object.fromEntries(["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"].map(j => [j, {gain_deg_per_nm: 3, zero_deg: 0, direction: 1}])));
-  const [gravityBusy, setGravityBusy] = useState(false);
-  const [leaderConfigs, setLeaderConfigs] = useState<string[]>([]);
-  const [gravityConfig, setGravityConfig] = useState<string>("");
-  const gravityActiveRef = useRef(false);
-  useEffect(() => {
-    gravityActiveRef.current = gravityLive.active;
-  }, [gravityLive.active]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const pull = () => {
-      fetchWithHeaders(`${baseUrl}/gravity-live/status`)
-        .then((r) => r.json())
-        .then((d) => {
-          if (!cancelled) setGravityLive(d);
-        })
-        .catch(() => {});
-    };
-    pull();
-    const id = setInterval(pull, 500);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [baseUrl, fetchWithHeaders]);
-
-  useEffect(() => {
-    return () => {
-      if (gravityActiveRef.current) {
-        fetchWithHeaders(`${baseUrl}/gravity-live/stop`, { method: "POST" }).catch(
-          (e) => console.error("Failed to stop gravity compensation on unmount:", e)
-        );
-      }
-    };
-  }, [baseUrl, fetchWithHeaders]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchWithHeaders(`${baseUrl}/get-configs`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (cancelled) return;
-        const list: string[] = Array.isArray(d?.leader_configs) ? d.leader_configs : [];
-        setLeaderConfigs(list);
-        setGravityConfig((prev) => prev || list[0] || "");
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [baseUrl, fetchWithHeaders]);
-
-  useEffect(() => {
-    if (robot?.leader_config) setGravityConfig(robot.leader_config);
-  }, [robot?.leader_config]);
-
-  const gravitySettingsKey = gravityConfig && (deviceType === "teleop" ? port : robot?.leader_port || port)
-    ? `leforge:gravity:v1:${encodeURIComponent(gravityConfig.replace(/\.json$/, ""))}:${encodeURIComponent(deviceType === "teleop" ? port : robot?.leader_port || port)}` : "";
-  useEffect(() => {
-    if (!gravitySettingsKey) return;
-    const defaults = Object.fromEntries(["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"].map(j => [j, {gain_deg_per_nm: 3, zero_deg: 0, direction: 1}]));
-    try {
-      const raw = localStorage.getItem(gravitySettingsKey);
-      setJointSettings(raw ? {...defaults, ...JSON.parse(raw)} : defaults);
-    } catch { setJointSettings(defaults); }
-  }, [gravitySettingsKey]);
-
-  const handleToggleGravityLive = async () => {
-    if (gravityBusy) return;
-    setGravityBusy(true);
-    try {
-      if (gravityActiveRef.current) {
-        const stopResponse = await fetchWithHeaders(`${baseUrl}/gravity-live/stop`, { method: "POST" });
-        if (!stopResponse.ok) { const d = await stopResponse.json(); throw new Error(d.detail || "停止失败"); }
-        toast({ title: "重力补偿", description: "已停止" });
-      } else {
-        const configFile = (gravityConfig || robot?.leader_config || "").replace(/\.json$/, "");
-        const leaderPort =
-          deviceType === "teleop" ? port : robot?.leader_port || port;
-        if (gravitySettingsKey) localStorage.setItem(gravitySettingsKey, JSON.stringify(jointSettings));
-        const res = await fetchWithHeaders(`${baseUrl}/gravity-live/start`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            port: leaderPort,
-            config_file: configFile,
-            joint_settings: jointSettings,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data?.detail || data?.message || "启动失败");
-        }
-        toast({ title: "重力补偿", description: data.message || "已启动" });
-      }
-    } catch (e) {
-      toast({
-        title: "重力补偿失败",
-        description: e instanceof Error ? e.message : String(e),
-        variant: "destructive",
-      });
-    } finally {
-      setGravityBusy(false);
-    }
-  };
-
-
 
   // Mirror calibration_active into a ref so the unmount cleanup below can read
   // the latest value without re-firing on every status change.
@@ -851,104 +718,6 @@ const Calibration = () => {
                   {statusDisplay.icon}
                   <span className="ml-2">{statusDisplay.text}</span>
                 </Badge>
-              </div>
-
-              <div className="bg-sky-100/70 p-4 rounded-lg border border-sky-300 space-y-3">
-                <h4 className="font-semibold text-slate-800 flex items-center gap-2">
-                  <Scale className="w-4 h-4 text-purple-700" />
-                  重力补偿 Gravity compensation
-                </h4>
-
-                <div className="space-y-1">
-                  <Label className="text-sm font-medium text-slate-700">
-                    标定 Config
-                  </Label>
-                  <Select
-                    value={gravityConfig}
-                    onValueChange={setGravityConfig}
-                    disabled={gravityLive.active}
-                  >
-                    <SelectTrigger className="bg-sky-200 border-sky-300 text-slate-900 rounded-md">
-                      <SelectValue placeholder="选择标定…" />
-                    </SelectTrigger>
-                    <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
-                      {leaderConfigs.map((c) => (
-                        <SelectItem key={c} value={c}>
-                          {c.replace(/\.json$/, "")}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <p className="text-xs text-slate-600">模型角 = 方向 ×（舵机角 − 零位）。设置在启动时生效；先托住机械臂并验证方向。</p>
-                {gravityJoints.map((joint) => (
-                  <div key={joint} className="grid grid-cols-4 gap-1 text-xs items-center">
-                    <span>{joint}</span>
-                    {(["gain_deg_per_nm", "zero_deg"] as const).map((field) => (
-                      <label key={field}>{field === "zero_deg" ? "零位 °" : "增益 °/N·m"}
-                        <NumberInput integer={false} value={jointSettings[joint][field]} disabled={gravityLive.active} onChange={(v) => { if (v !== undefined) setJointSettings(prev => ({...prev, [joint]: {...prev[joint], [field]: v}})); }} />
-                      </label>
-                    ))}
-                    <label>方向<select disabled={gravityLive.active} value={jointSettings[joint].direction} onChange={e => setJointSettings(prev => ({...prev, [joint]: {...prev[joint], direction: Number(e.target.value)}}))}><option value={1}>+1</option><option value={-1}>-1</option></select></label>
-                  </div>
-                ))}
-                <p className="text-xs text-slate-600">可选：设置承重关节的舵机 P 系数（1–255）；留空保持原值。原值会备份，停止后恢复。先设置一个关节。</p>
-                {(["shoulder_lift", "elbow_flex", "wrist_flex"] as const).map(joint => (
-                  <label key={joint} className="flex gap-2 text-xs items-center">{joint} P
-                    <input type="number" min={1} max={255} step={1} disabled={gravityLive.active} value={jointSettings[joint].p_coefficient ?? ""} placeholder="不修改" className="w-24 bg-sky-200 rounded p-1" onChange={e => { const value = e.target.value; setJointSettings(prev => ({...prev, [joint]: {...prev[joint], p_coefficient: value === "" ? undefined : Number(value)}})); }} />
-                  </label>
-                ))}
-                {gravityLive.recovery && <p className="text-xs">{gravityLive.recovery}</p>}
-                {Object.entries(gravityLive.p_values ?? {}).map(([joint, v]) => <p key={joint} className="text-xs">{joint} P：原值 {v.original} → 设置值 {v.applied}</p>)}
-                {gravityLive.backup_pending && !gravityLive.active && <div className="text-sm text-red-700">存在待恢复备份：{gravityLive.backup_device?.port} / {gravityLive.backup_device?.config_file}。请确认连接的是原机械臂，托住机械臂后点击恢复。
-                  <Button disabled={gravityBusy || gravityLive.active} onClick={async () => {
-                    setGravityBusy(true);
-                    try {
-                      const res = await fetchWithHeaders(`${baseUrl}/gravity-live/start`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({port: deviceType === "teleop" ? port : robot?.leader_port || port, config_file:(gravityConfig || robot?.leader_config || "").replace(/\.json$/, ""), restore_only:true})});
-                      const data = await res.json(); if (!res.ok) throw new Error(data.detail || "恢复失败");
-                      toast({title:"正在恢复", description:"请查看恢复状态"});
-                    } catch (e) { toast({title:"恢复失败", description:e instanceof Error ? e.message : String(e), variant:"destructive"}); } finally { setGravityBusy(false); }
-                  }}>恢复原参数</Button></div>}
-                <div className="flex items-end gap-2">
-                  <Button
-                    onClick={handleToggleGravityLive}
-                    disabled={gravityBusy || (gravityLive.backup_pending && !gravityLive.active)}
-                    className={`shrink-0 rounded-md ${
-                      gravityLive.active
-                        ? "bg-red-500 hover:bg-red-600 text-white"
-                        : "bg-purple-600 hover:bg-purple-700 text-white"
-                    }`}
-                  >
-                    {gravityBusy ? (
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    ) : (
-                      <Play className="w-4 h-4 mr-2" />
-                    )}
-                    {gravityLive.active ? "停止 Stop" : "启动 Start"}
-                  </Button>
-                </div>
-
-                {gravityLive.error && (
-                  <Alert className="bg-red-100 border-red-300 text-red-700">
-                    <XCircle className="h-4 w-4" />
-                    <AlertDescription>{gravityLive.error}</AlertDescription>
-                  </Alert>
-                )}
-
-                {gravityLive.active && (
-                  <div className="space-y-1 text-sm text-slate-700 font-mono">
-                    {Object.entries(gravityLive.joints).map(([joint, j]) => (
-                      <div key={joint} className="flex justify-between">
-                        <span>{joint}</span>
-                        <span>
-                          {j.torque_nm.toFixed(2)} N·m · 偏置{" "}
-                          {j.offset_deg.toFixed(2)}°（请求 {(j.requested_offset_deg ?? j.offset_deg).toFixed(2)}°）{j.offset_limited ? " · 偏置限幅" : ""}{j.position_limited ? " · 位置限幅" : ""}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
 
               {calibrationStatus.status === "recording" &&

@@ -49,6 +49,8 @@ from .gravity_comp import (
     handle_gravity_solve,
 )
 from .gravity_live import (
+    EmpiricalFitRequest,
+    handle_empirical_fit,
     GravityLiveGainRequest,
     GravityLiveStartRequest,
     handle_gravity_live_gain,
@@ -445,6 +447,11 @@ def gravity_comp_joints():
 def gravity_comp_solve(request: GravitySolveRequest):
     """求解拉簧挂点/刚度/原长，返回重力矩、弹簧力矩与残余力矩曲线"""
     return handle_gravity_solve(request)
+
+
+@app.post("/gravity-live/fit")
+def gravity_live_fit(request: EmpiricalFitRequest):
+    return handle_empirical_fit(request)
 
 
 @app.get("/gravity-live/status")

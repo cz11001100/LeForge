@@ -1,0 +1,5 @@
+SO-101 leader URDF from TheRobotStudio/SO-ARM100, Apache License 2.0.
+Source: https://github.com/TheRobotStudio/SO-ARM100/blob/141aea7bcac2744d92998e30268c413202a56f96/Simulation/SO101/so101_leader_new_calib.urdf
+Commit: 141aea7bcac2744d92998e30268c413202a56f96
+Upstream describes the leader handle and trigger inertial values as CAD-based estimates, not measurements. See https://github.com/TheRobotStudio/SO-ARM100/blob/141aea7bcac2744d92998e30268c413202a56f96/Simulation/SO101/README.md
+The URDF meshes are not used by the gravity calculator. License: SO-ARM100-LICENSE.

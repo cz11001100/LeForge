@@ -8,6 +8,8 @@ import { apiRequest } from "@/lib/apiClient";
 import { useApi } from "@/contexts/ApiContext";
 import { useToast } from "@/hooks/use-toast";
 import { useDatasets } from "@/hooks/useDatasets";
+import { datasetMatchesBoard } from "@/lib/boardData";
+import { getWorldMode } from "@/lib/worldMode";
 
 interface MergeSource {
   repo_id: string;
@@ -56,7 +58,8 @@ const MergeSection: React.FC = () => {
           (d.source === "local" || d.source === "both") &&
           // Delete/repair backups sit in the same cache dir; offering them as
           // merge inputs would silently retrain on superseded data.
-          !d.repo_id.includes("__bak_"),
+          !d.repo_id.includes("__bak_") &&
+          datasetMatchesBoard(d.repo_id, getWorldMode()),
       ),
     [datasets],
   );

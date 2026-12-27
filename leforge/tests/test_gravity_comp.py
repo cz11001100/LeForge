@@ -12,10 +12,10 @@ from leforge.gravity_comp import (
 
 def test_gravity_torques_at_zero():
     tau = gravity_torques({})
-    # SO-101 零位（大臂水平）实测口径：肩 0.539 / 肘 0.453 / 腕 0.117 N·m
-    assert tau["shoulder_lift"] == pytest.approx(0.539, abs=0.01)
-    assert tau["elbow_flex"] == pytest.approx(0.453, abs=0.01)
-    assert tau["wrist_flex"] == pytest.approx(0.117, abs=0.01)
+    # 上游主臂模型的零位结果（模型值，不是实测值）
+    assert tau["shoulder_lift"] == pytest.approx(0.612, abs=0.01)
+    assert tau["elbow_flex"] == pytest.approx(0.519, abs=0.01)
+    assert tau["wrist_flex"] == pytest.approx(0.150, abs=0.01)
     # 立轴 shoulder_pan 重力矩恒为 0
     assert abs(tau["shoulder_pan"]) < 1e-4
 
@@ -51,3 +51,17 @@ def test_invalid_requests():
         handle_gravity_solve(GravitySolveRequest(joint="nope", min_deg=0, max_deg=50))
     with pytest.raises(HTTPException):
         handle_gravity_solve(GravitySolveRequest(joint="elbow_flex", min_deg=0, max_deg=5))
+
+
+def test_gravity_torque_matches_potential_energy_gradient():
+    from leforge.gravity_comp import _link_poses, _model
+    links, joints = _model()
+    q = {'shoulder_pan': 0.2, 'shoulder_lift': -0.7, 'elbow_flex': 0.8, 'wrist_flex': -0.3, 'wrist_roll': 0.4}
+    def potential(angles):
+        poses = _link_poses(joints, angles)
+        return sum(v['mass'] * 9.81 * (poses[n][1] + poses[n][0] @ v['com'])[2] for n, v in links.items())
+    for name in ('shoulder_lift', 'elbow_flex', 'wrist_flex'):
+        step = 1e-5
+        plus = dict(q, **{name: q[name] + step})
+        minus = dict(q, **{name: q[name] - step})
+        assert gravity_torques(q)[name] == pytest.approx(-(potential(plus) - potential(minus))/(2 * step), abs=1e-7)

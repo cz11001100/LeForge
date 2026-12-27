@@ -57,6 +57,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { DatasetItem } from "@/lib/replayApi";
 import { exportCheckpoint, resumeJob } from "@/lib/checkpointsApi";
 import { groupImportedByRun } from "@/lib/modelGroups";
+import { datasetMatchesBoard, jobMatchesBoard } from "@/lib/boardData";
+import type { WorldMode } from "@/lib/worldMode";
 import { randomGreeting } from "@/lib/greetings";
 import { useHfAuth } from "@/contexts/HfAuthContext";
 import ScoringModal from "./ScoringModal";
@@ -221,7 +223,7 @@ const DatasetCard: React.FC<{
   );
 };
 
-const JobsSection: React.FC = () => {
+const JobsSection: React.FC<{ board: WorldMode }> = ({ board }) => {
   const { baseUrl, fetchWithHeaders } = useApi();
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -257,15 +259,20 @@ const JobsSection: React.FC = () => {
 
   const { selectedRecord } = useRobots();
   // Datasets for the DATASETS section: Hub-uploaded ones shown, local-only
-  // ones folded into a nested collapsed group.
+  // ones folded into a nested collapsed group. Only the active board's data
+  // is listed (SIM <-> local/ namespace, REAL <-> everything else).
   const { datasets, loading: datasetsLoading, refresh: refreshDatasets } = useDatasets();
+  const boardDatasets = useMemo(
+    () => datasets.filter((d) => datasetMatchesBoard(d.repo_id, board)),
+    [datasets, board],
+  );
   const hubDatasets = useMemo(
-    () => datasets.filter((d) => d.source === "hub" || d.source === "both"),
-    [datasets],
+    () => boardDatasets.filter((d) => d.source === "hub" || d.source === "both"),
+    [boardDatasets],
   );
   const localOnlyDatasets = useMemo(
-    () => datasets.filter((d) => d.source === "local"),
-    [datasets],
+    () => boardDatasets.filter((d) => d.source === "local"),
+    [boardDatasets],
   );
   const [inferenceModalOpen, setInferenceModalOpen] = useState(false);
   const [importModalOpen, setImportModalOpen] = useState(false);
@@ -516,19 +523,21 @@ const JobsSection: React.FC = () => {
   );
 
   const filteredJobs = useMemo(
-    () => jobs.filter((j) => matchesQuery(j.name)),
-    [jobs, matchesQuery],
+    () => jobs.filter((j) => jobMatchesBoard(j, board) && matchesQuery(j.name)),
+    [jobs, matchesQuery, board],
   );
   const filteredHubJobs = useMemo(
     () =>
-      hubJobs.filter((h) =>
-        matchesQuery(h.docker_image ?? h.space_id ?? h.id),
-      ),
-    [hubJobs, matchesQuery],
+      board === "sim"
+        ? []
+        : hubJobs.filter((h) =>
+            matchesQuery(h.docker_image ?? h.space_id ?? h.id),
+          ),
+    [hubJobs, matchesQuery, board],
   );
   const filteredHubModels = useMemo(
-    () => hubModels.filter((m) => matchesQuery(m.repo_id)),
-    [hubModels, matchesQuery],
+    () => (board === "sim" ? [] : hubModels.filter((m) => matchesQuery(m.repo_id))),
+    [hubModels, matchesQuery, board],
   );
 
   const localJobs = useMemo(

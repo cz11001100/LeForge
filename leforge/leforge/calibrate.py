@@ -350,15 +350,11 @@ class CalibrationManager:
         for motor in self.device.bus.motors:
             self.device.bus.write("Operating_Mode", motor, OperatingMode.POSITION.value)
 
-        self.device.bus.reset_calibration()
-        actual_positions = self.device.bus.sync_read("Present_Position", normalize=False)
-        logger.info(f"Current positions for homing: {actual_positions}")
-
-        self._homing_offsets = self.device.bus._get_half_turn_homings(actual_positions)
+        # lerobot 0.7 computes the half-turn homing with a per-motor sign from
+        # the bus definition and writes the offset itself; the old direct
+        # `_get_half_turn_homings(positions)` call no longer exists.
+        self._homing_offsets = self.device.bus.set_half_turn_homings()
         logger.info(f"Calculated homing offsets: {self._homing_offsets}")
-
-        for motor, offset in self._homing_offsets.items():
-            self.device.bus.write("Homing_Offset", motor, offset)
 
     def _step_range_recording(self):
         """Record range of motion as the user moves all joints."""

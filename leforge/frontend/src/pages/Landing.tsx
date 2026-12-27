@@ -44,6 +44,7 @@ import {
   getSimRobotModel,
   saveSimRobotModel,
 } from "@/lib/worldMode";
+import { datasetIdForBoard, datasetMatchesBoard, jobMatchesBoard } from "@/lib/boardData";
 import { useApi } from "@/contexts/ApiContext";
 import { listJobs, JobRecord } from "@/lib/jobsApi";
 import { groupImportedByRun, modelStepOf, variantsOf, ModelGroup } from "@/lib/modelGroups";
@@ -71,6 +72,17 @@ const Landing = () => {
   } = useRobots();
 
   const { datasets, loading: datasetsLoading, refresh: refreshDatasets } = useDatasets();
+
+  const [worldMode, setWorldMode] = useState<WorldMode>(() => getWorldMode());
+  const handleWorldModeChange = useCallback((mode: WorldMode) => {
+    setWorldMode(mode);
+    saveWorldMode(mode);
+  }, []);
+  // SIM and REAL data never mix: SIM sees only `local/` recordings, REAL the rest.
+  const boardDatasets = useMemo(
+    () => datasets.filter((d) => datasetMatchesBoard(d.repo_id, worldMode)),
+    [datasets, worldMode],
+  );
 
   // Recording modal state
   const [showRecordingModal, setShowRecordingModal] = useState(false);
@@ -104,8 +116,13 @@ const Landing = () => {
   const [evalPopoverOpen, setEvalPopoverOpen] = useState(false);
 
   // Collapse per-step imported jobs into one entry per training run so the
-  // Deploy/Eval pickers mirror the model cards' checkpoint grouping.
-  const modelGroups = useMemo(() => groupImportedByRun(importedModels), [importedModels]);
+  // Deploy/Eval pickers mirror the model cards' checkpoint grouping. Only the
+  // active board's models are listed (SIM hides REAL's and vice versa).
+  const boardModels = useMemo(
+    () => importedModels.filter((j) => jobMatchesBoard(j, worldMode)),
+    [importedModels, worldMode],
+  );
+  const modelGroups = useMemo(() => groupImportedByRun(boardModels), [boardModels]);
 
   const refreshImportedModels = useCallback(async () => {
     try {
@@ -139,12 +156,7 @@ const Landing = () => {
     [baseUrl, fetchWithHeaders, navigate, toast, selectedRecord],
   );
 
-  const [worldMode, setWorldMode] = useState<WorldMode>(() => getWorldMode());
   const [simModel, setSimModel] = useState<SimRobotModel>(() => getSimRobotModel());
-  const handleWorldModeChange = useCallback((mode: WorldMode) => {
-    setWorldMode(mode);
-    saveWorldMode(mode);
-  }, []);
   const handleSimModelChange = useCallback((model: SimRobotModel) => {
     setSimModel(model);
     saveSimRobotModel(model);
@@ -347,12 +359,16 @@ const Landing = () => {
     }
 
     // When resuming, use the stored full repo_id to ensure we connect to the
-    // exact same dataset (with timestamp suffix). Otherwise, construct from username.
+    // exact same dataset (with timestamp suffix). Otherwise, construct from
+    // the active board: SIM recordings land under local/<name>, REAL under the
+    // signed-in user's namespace.
     const datasetRepoId = resume && resumeRepoId
       ? resumeRepoId
-      : (auth.status === "authenticated"
-          ? `${auth.username}/${datasetName}`
-          : datasetName);
+      : datasetIdForBoard(
+          backend === "sim" ? "sim" : "real",
+          datasetName,
+          auth.status === "authenticated" ? auth.username : null,
+        );
 
     const cameraDict = cameras.reduce(
       (acc, cam) => {
@@ -452,7 +468,7 @@ const Landing = () => {
               数据集 Dataset
             </h3>
             <DatasetPicker
-              datasets={datasets}
+              datasets={boardDatasets}
               loading={datasetsLoading}
               onPickExisting={handlePickExisting}
               onOpenCustom={handleOpenCustom}
@@ -470,7 +486,7 @@ const Landing = () => {
                       <Loader2 className="h-4 w-4 animate-spin" />
                       正在加载数据集…
                     </>
-                  ) : datasets.length === 0 ? (
+                  ) : boardDatasets.length === 0 ? (
                     "暂无数据集 — 点击新建…"
                   ) : (
                     "选择或新建数据集…"
@@ -488,7 +504,7 @@ const Landing = () => {
               续录 Resume
             </h3>
             <ResumeDatasetPicker
-              datasets={datasets}
+              datasets={boardDatasets}
               getRepoId={(d) => d.repo_id}
               isSelectable={(d) => d.source === "local" || d.source === "both"}
               loading={datasetsLoading}
@@ -504,7 +520,7 @@ const Landing = () => {
                       <Loader2 className="h-4 w-4 animate-spin" />
                       正在加载数据集…
                     </>
-                  ) : datasets.filter((d) => d.source === "local" || d.source === "both").length === 0 ? (
+                  ) : boardDatasets.filter((d) => d.source === "local" || d.source === "both").length === 0 ? (
                     "暂无本地数据集 — 先录制一个…"
                   ) : (
                     "选择要续录的数据集…"
@@ -550,7 +566,7 @@ const Landing = () => {
                   className="w-full justify-between bg-sky-50 border-sky-300 text-slate-900 hover:bg-sky-200"
                 >
                   <span className="truncate text-slate-700 flex items-center gap-2">
-                    {importedModels.length === 0 ? (
+                    {boardModels.length === 0 ? (
                       "暂无本地模型 — 先导入一个…"
                     ) : (
                       "选择模型…"
@@ -611,7 +627,7 @@ const Landing = () => {
                   className="w-full justify-between bg-sky-50 border-sky-300 text-slate-900 hover:bg-sky-200"
                 >
                   <span className="truncate text-purple-700 flex items-center gap-2">
-                    {importedModels.length === 0 ? "暂无本地模型 — 先导入一个…" : "选择要评估的模型…"}
+                    {boardModels.length === 0 ? "暂无本地模型 — 先导入一个…" : "选择要评估的模型…"}
                   </span>
                   <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
                 </Button>
@@ -648,7 +664,7 @@ const Landing = () => {
       </div>
 
       <main className="mx-auto w-full max-w-[1680px] flex-1 px-4 py-6">
-        <JobsSection />
+        <JobsSection board={worldMode} />
       </main>
 
       <Footer />

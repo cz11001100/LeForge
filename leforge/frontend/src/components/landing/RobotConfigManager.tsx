@@ -66,7 +66,7 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
       onCreateNew={createRobot}
       onConfigure={handleConfigure}
       onTeleop={handleTeleop}
-      onGravityComp={() => navigate("/gravity-comp")}
+      onGravityComp={() => navigate("/gravity-comp", { state: { leader_port: selectedRecord?.leader_port, leader_config: selectedRecord?.leader_config } })}
       onDelete={deleteRobot}
     />
   );

@@ -28,6 +28,8 @@ import {
 } from "@/lib/jobsApi";
 import { JobCheckpoint, listJobCheckpoints } from "@/lib/checkpointsApi";
 import { DatasetItem, listDatasets } from "@/lib/replayApi";
+import { datasetMatchesBoard } from "@/lib/boardData";
+import { getWorldMode } from "@/lib/worldMode";
 import CheckpointDropdown from "@/components/jobs/CheckpointDropdown";
 import { ModelVariant } from "@/lib/modelGroups";
 
@@ -184,8 +186,13 @@ const EvaluationCard: React.FC<{
 
   useEffect(() => {
     const controller = new AbortController();
+    const board = getWorldMode();
     listDatasets(baseUrl, fetchWithHeaders, controller.signal)
-      .then((d) => setDatasets(d.filter((x) => x.source !== "hub")))
+      .then((d) =>
+        setDatasets(
+          d.filter((x) => x.source !== "hub" && datasetMatchesBoard(x.repo_id, board)),
+        ),
+      )
       .catch(() => {});
     return () => controller.abort();
   }, [baseUrl, fetchWithHeaders]);

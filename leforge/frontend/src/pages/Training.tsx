@@ -23,6 +23,8 @@ import EvaluationCard from "@/components/jobs/EvaluationCard";
 import SimEvalCard from "@/components/jobs/SimEvalCard";
 
 import { DatasetItem, listDatasets } from "@/lib/replayApi";
+import { datasetMatchesBoard } from "@/lib/boardData";
+import { getWorldMode } from "@/lib/worldMode";
 import {
   JobRecord,
   TrainingRequest,
@@ -289,8 +291,9 @@ const ConfigurationMode: React.FC = () => {
 
   useEffect(() => {
     setDatasetsLoading(true);
+    const board = getWorldMode();
     listDatasets(baseUrl, fetchWithHeaders)
-      .then(setDatasets)
+      .then((items) => setDatasets(items.filter((d) => datasetMatchesBoard(d.repo_id, board))))
       .catch(() => setDatasets([]))
       .finally(() => setDatasetsLoading(false));
   }, [baseUrl, fetchWithHeaders]);

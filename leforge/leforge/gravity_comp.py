@@ -18,7 +18,7 @@ import numpy as np
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-_URDF_PATH = Path(__file__).resolve().parent / "assets" / "so101_new_calib.urdf"
+_URDF_PATH = Path(__file__).resolve().parent / "assets" / "so101_leader_new_calib.urdf"
 
 JOINT_INFO: dict[str, dict[str, Any]] = {
     "shoulder_lift": {

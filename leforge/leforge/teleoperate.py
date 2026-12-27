@@ -27,6 +27,7 @@ from .keyboard_ee import (
     TELEOP_MODE_KEYBOARD_EE,
     TELEOP_MODE_KEYBOARD_JOINT,
     TELEOP_MODE_LEADER,
+    TELEOP_MODE_SIM_EXPERT,
     build_keyboard_ee_pipeline,
     make_keyboard_ee_teleop,
     normalize_teleop_mode,
@@ -158,6 +159,8 @@ def _ordered_camera_names(robot) -> list[str]:
 
 def _validate_teleoperation_request(request: TeleoperateRequest, mode: str, backend: str) -> str | None:
     """Return a user-facing error when the selected backend lacks inputs."""
+    if mode == TELEOP_MODE_SIM_EXPERT and backend != ROBOT_BACKEND_SIM:
+        return "The scripted sim expert only drives the simulator backend."
     if backend == ROBOT_BACKEND_HARDWARE:
         required = {
             "leader port": request.leader_port,
@@ -303,6 +306,10 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                 teleop_device = make_keyboard_ee_teleop()
             elif mode == TELEOP_MODE_KEYBOARD_JOINT:
                 teleop_device = make_keyboard_joint_teleop()
+            elif mode == TELEOP_MODE_SIM_EXPERT:
+                from .sim_expert_teleop import make_sim_expert_teleop
+
+                teleop_device = make_sim_expert_teleop(robot)
             else:
                 teleop_device = SO101Leader(
                     SO101LeaderConfig(port=request.leader_port, id=leader_config_name)
@@ -319,8 +326,9 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                     "Make sure it's plugged in and powered on, then try again."
                 ) from e
 
-            if mode in (TELEOP_MODE_KEYBOARD_EE, TELEOP_MODE_KEYBOARD_JOINT):
-                logger.info("Starting keyboard listener...")
+            if mode in (TELEOP_MODE_KEYBOARD_EE, TELEOP_MODE_KEYBOARD_JOINT, TELEOP_MODE_SIM_EXPERT):
+                if mode != TELEOP_MODE_SIM_EXPERT:
+                    logger.info("Starting keyboard listener...")
                 teleop_device.connect()
                 if not teleop_device.is_connected:
                     raise RuntimeError(
@@ -346,6 +354,11 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
             elif mode == TELEOP_MODE_KEYBOARD_JOINT:
                 logger.info("Building keyboard -> joint pipeline...")
                 keyboard_pipeline = build_keyboard_joint_pipeline(robot)
+            elif mode == TELEOP_MODE_SIM_EXPERT:
+                from .sim_expert_teleop import build_sim_expert_pipeline
+
+                logger.info("Building scripted expert pipeline...")
+                keyboard_pipeline = build_sim_expert_pipeline(robot)
 
             current_robot = robot
             current_teleop = teleop_device
@@ -363,6 +376,9 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                 reset_pipeline = getattr(keyboard_pipeline, "reset", None)
                 if callable(reset_pipeline):
                     reset_pipeline()
+                reset_teleop = getattr(teleop_device, "reset", None)
+                if callable(reset_teleop):
+                    reset_teleop()
                 logger.info("SimRobot teleoperation episode reset (seed=%s)", seed)
 
         except Exception as e:
