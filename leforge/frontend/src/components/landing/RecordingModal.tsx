@@ -1,3 +1,4 @@
+import BuiltinSimTaskSelect from "@/components/BuiltinSimTaskSelect";
 import React from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -50,8 +51,8 @@ interface RecordingModalProps {
   setStreamingEncoding: (value: boolean) => void;
   backend: "hardware" | "sim";
   setBackend: (value: "hardware" | "sim") => void;
-  simTarget: "grasp the red ball" | "grasp the blue ball";
-  setSimTarget: (value: "grasp the red ball" | "grasp the blue ball") => void;
+  simTarget: string;
+  setSimTarget: (value: string) => void;
   resume: boolean;
   setResume: (value: boolean) => void;
   cameras: CameraConfig[];
@@ -163,15 +164,14 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                 </div>
                 <div className="space-y-2">
                   <Label className="text-sm font-medium text-slate-700">Simulation target</Label>
-                  <Select value={simTarget} onValueChange={(value) => setSimTarget(value as typeof simTarget)}>
-                    <SelectTrigger className="bg-sky-50 border-sky-300 text-slate-900">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="bg-sky-100 border-sky-300 text-slate-900">
-                      <SelectItem value="grasp the red ball">Grasp red ball</SelectItem>
-                      <SelectItem value="grasp the blue ball">Grasp blue ball</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <BuiltinSimTaskSelect
+                    value={simTarget}
+                    expertOnly={getTeleopMode() === "sim_expert"}
+                    onChange={(value) => {
+                      if (!singleTask.trim() || singleTask === simTarget) setSingleTask(value);
+                      setSimTarget(value);
+                    }}
+                  />
                 </div>
                 </>
               ) : !robot ? (
@@ -252,7 +252,8 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                   </Label>
                   <Input
                     id="singleTask"
-                    value={singleTask}
+                    value={backend === "sim" ? simTarget : singleTask}
+                    readOnly={backend === "sim"}
                     onChange={(e) => setSingleTask(e.target.value)}
                     placeholder="e.g., pick up the red block and place it on the blue square"
                     className="bg-sky-50 border-sky-300 text-slate-900"

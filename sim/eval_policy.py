@@ -50,8 +50,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Closed-loop SO-101 simulation evaluation")
     parser.add_argument("--checkpoint", type=Path, required=True, help="checkpoint 目录（含 config.json/model.safetensors）")
     parser.add_argument("--dataset", type=str, default=None, help="训练该策略的数据集 repo_id；默认从 train_config.json 读")
-    parser.add_argument("--task", type=str, default="grasp the red ball",
-                        choices=["grasp the red ball", "grasp the blue ball"])
+    parser.add_argument("--task", type=str, default="grasp the red ball", help="layout.json 中的任务指令")
     parser.add_argument("--episodes", type=int, default=5)
     parser.add_argument("--max-steps", type=int, default=400)
     parser.add_argument("--seed", type=int, default=0, help="起始 seed；第 i 回合使用 seed+i")

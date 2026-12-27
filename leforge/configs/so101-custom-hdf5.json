@@ -1,0 +1,27 @@
+{
+  "state_key": "robot/joints",
+  "action_key": "control/target",
+  "image_keys": {
+    "rgb/overhead": "up",
+    "rgb/front": "side",
+    "rgb/hand": "wrist"
+  },
+  "state_order": [1, 2, 3, 4, 5, 0],
+  "action_order": [1, 2, 3, 4, 5, 0],
+  "state_rad_to_deg": [0, 1, 2, 3, 4],
+  "action_rad_to_deg": [0, 1, 2, 3, 4],
+  "joint_names": [
+    "shoulder_pan.pos",
+    "shoulder_lift.pos",
+    "elbow_flex.pos",
+    "wrist_flex.pos",
+    "wrist_roll.pos",
+    "gripper.pos"
+  ],
+  "content_qc": {
+    "black_mean": 5,
+    "blur_variance": 12,
+    "image_stride": 10,
+    "action_jump": 30
+  }
+}

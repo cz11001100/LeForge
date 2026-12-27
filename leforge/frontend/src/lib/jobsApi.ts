@@ -936,6 +936,10 @@ export interface SimEvalDiagnostics {
 }
 
 export interface SimEvalResults {
+  task?: string;
+  seed?: number;
+  variant_mode?: string;
+  by_split?: Record<string, Pick<SimEvalOverall, "n_episodes" | "n_success" | "pc_success" | "avg_max_reward">>;
   success?: boolean;
   cancelled?: boolean;
   error?: string;
@@ -960,6 +964,9 @@ export interface SimEvalResults {
 }
 
 export interface SimEvalHistoryEntry {
+  task?: string;
+  seed?: number;
+  variant_mode?: string;
   ts: number;
   step: number;
   env: string;
@@ -971,6 +978,7 @@ export interface SimEvalHistoryEntry {
 }
 
 export interface SimEvalOptions {
+  task?: string;
   step?: number | null;
   n_episodes?: number;
   batch_size?: number;
@@ -1029,6 +1037,10 @@ export async function getJobSimEval(
 }
 
 export interface SimEnvOption {
+  robot_tasks?: boolean;
+  tasks?: string[];
+  expert_tasks?: string[];
+  default_task?: string;
   label: string;
   value: string;
   kind: "builtin" | "local" | "hub";

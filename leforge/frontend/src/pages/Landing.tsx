@@ -71,7 +71,7 @@ const Landing = () => {
   const [resetTimeS, setResetTimeS] = useState(15);
   const [streamingEncoding, setStreamingEncoding] = useState(true);
   const [recordingBackend, setRecordingBackend] = useState<"hardware" | "sim">("hardware");
-  const [recordingSimTarget, setRecordingSimTarget] = useState<"grasp the red ball" | "grasp the blue ball">("grasp the red ball");
+  const [recordingSimTarget, setRecordingSimTarget] = useState("grasp the red ball");
   const [resume, setResume] = useState(false);
   const [resumeRepoId, setResumeRepoId] = useState<string | null>(null); // Full repo_id for resume
   const [cameras, setCameras] = useState<CameraConfig[]>([]);
@@ -141,6 +141,10 @@ const Landing = () => {
       setDatasetName(namePart);
       if (navState?.resumeTask) {
         setSingleTask(navState.resumeTask);
+        if (/^put the (red|blue) ball in the bin$/.test(navState.resumeTask)) {
+          setRecordingBackend("sim");
+          setRecordingSimTarget(navState.resumeTask);
+        }
       }
       setResume(true);
       setShowRecordingModal(true);
@@ -330,7 +334,7 @@ const Landing = () => {
       });
       return;
     }
-    if (!datasetName || !singleTask) {
+    if (!datasetName || (recordingBackend !== "sim" && !singleTask)) {
       toast({
         title: "Missing dataset details",
         description: "Please enter a dataset name and task description.",
@@ -404,7 +408,7 @@ const Landing = () => {
       leader_config: robot?.leader_config ?? "",
       follower_config: recordingBackend === "sim" ? "" : robot?.follower_config ?? "",
       dataset_repo_id: datasetRepoId,
-      single_task: singleTask,
+      single_task: recordingBackend === "sim" ? recordingSimTarget : singleTask,
       num_episodes: numEpisodes,
       episode_time_s: episodeTimeS,
       reset_time_s: resetTimeS,

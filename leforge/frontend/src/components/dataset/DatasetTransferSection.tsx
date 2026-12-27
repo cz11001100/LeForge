@@ -30,6 +30,8 @@ interface FormatInfo {
 }
 
 interface SourceSummary {
+  fields?: { key: string; shape: number[]; dtype: string }[];
+  mapped?: { frames: number; cameras: string[]; first_state: number[]; first_action: number[] };
   episode_count?: number;
   episode_lengths?: number[];
   total_frames?: number | null;
@@ -57,6 +59,9 @@ interface QcCheck {
 }
 
 interface QcReport {
+  content?: {
+    samples: { kind: string; episode: number; frame: number; camera?: string; column?: number; value: number }[];
+  };
   ok: boolean;
   checks: QcCheck[];
   stats?: Record<string, unknown>;
@@ -100,6 +105,11 @@ const emptyProgress: IoProgress = {
 
 const formatDefaultFps = (format: FormatInfo | undefined) =>
   format?.defaults?.fps ? String(format.defaults.fps) : "";
+
+function requestError(detail: unknown, fallback: string) {
+  if (Array.isArray(detail)) return detail.map((item) => `${item.loc?.slice(1).join(".")} ${item.msg}`).join(" / ");
+  return typeof detail === "string" ? detail : fallback;
+}
 
 /**
  * Import an external HDF5/Zarr dataset into LeRobotDataset v3, or export a
@@ -200,29 +210,54 @@ const DatasetTransferSection: React.FC = () => {
   const [actionKey, setActionKey] = useState("");
   const [jointNames, setJointNames] = useState("");
   const [imageKeys, setImageKeys] = useState("");
+  const [profileText, setProfileText] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const selectedImportFormat = importFormats.find((f) => f.key === importPreset);
 
+  const readProfile = (): Record<string, unknown> => {
+    const profile = JSON.parse(profileText.trim() || "{}");
+    if (!profile || Array.isArray(profile) || typeof profile !== "object") {
+      throw new Error("映射配置需要一个 JSON 对象");
+    }
+    const fields: Record<string, unknown> = {
+      state_key: stateKey.trim() || undefined,
+      action_key: actionKey.trim() || undefined,
+      joint_names: jointNames.trim() ? jointNames.split(",").map((s) => s.trim()) : undefined,
+      image_keys: imageKeys.trim() ? JSON.parse(imageKeys) : undefined,
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      if (value === undefined) continue;
+      if (key in profile) throw new Error(`请只在表单或 JSON 中填写一次 ${key}`);
+      profile[key] = value;
+    }
+    return profile;
+  };
+
   const inspectSource = async () => {
     if (!sourcePath.trim()) return;
     setInspecting(true);
+    setInspectResult(null);
     try {
+      const profile = readProfile();
       const response = await fetchWithHeaders(`${baseUrl}/dataset-io/inspect`, {
         method: "POST",
         body: JSON.stringify({
           path: sourcePath.trim(),
           preset: importPreset || null,
+          fps: fps ? Number(fps) : null,
+          profile: Object.keys(profile).length ? profile : null,
         }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "检测失败");
+      if (!response.ok) throw new Error(requestError(data.detail, "检测失败"));
       const result = data as InspectResult;
       setInspectResult(result);
       if (!importPreset && result.preset) setImportPreset(result.preset);
+      if (["custom_hdf5", "rlds", "rosbag", "video_with_actions"].includes(result.preset)) setAdvancedOpen(true);
       const format = formats.find((f) => f.key === result.preset);
-      if (!fps) setFps(formatDefaultFps(format) || String(result.summary.fps || ""));
-      if (!task && result.summary.task) setTask(result.summary.task);
+      if (!fps) setFps(String(result.summary.fps || formatDefaultFps(format)));
+      if (!task && result.summary.task && result.summary.episode_count === 1) setTask(result.summary.task);
       if (!targetRepo && sourcePath.trim()) {
         const author =
           localDatasets[0]?.repo_id.split("/")[0] ||
@@ -256,41 +291,24 @@ const DatasetTransferSection: React.FC = () => {
       });
       return;
     }
-    let parsedImageKeys: Record<string, string> | null = null;
-    if (imageKeys.trim()) {
-      try {
-        parsedImageKeys = JSON.parse(imageKeys);
-      } catch {
-        toast({
-          title: "相机字段不是合法 JSON",
-          description: '示例：{"cam_high": "up", "cam_left": "wrist"}',
-          variant: "destructive",
-        });
-        return;
-      }
-    }
     setProgress({ ...emptyProgress, active: true, kind: "import", phase: "启动…" });
-    followProgress();
     try {
+      const profile = readProfile();
       const response = await fetchWithHeaders(`${baseUrl}/dataset-io/import`, {
         method: "POST",
         body: JSON.stringify({
+          ...profile,
           preset: importPreset,
           source_path: sourcePath.trim(),
           target_repo_id: targetRepo.trim(),
           fps: fps ? Number(fps) : null,
           task: task.trim() || null,
-          state_key: stateKey.trim() || null,
-          action_key: actionKey.trim() || null,
-          joint_names: jointNames.trim()
-            ? jointNames.split(",").map((s) => s.trim()).filter(Boolean)
-            : null,
-          image_keys: parsedImageKeys,
           video: true,
         }),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "无法启动导入");
+      if (!response.ok) throw new Error(requestError(data.detail, "无法启动导入"));
+      followProgress();
     } catch (error) {
       stopFollowing();
       setProgress({ ...emptyProgress, error: String(error) });
@@ -324,7 +342,6 @@ const DatasetTransferSection: React.FC = () => {
       return;
     }
     setProgress({ ...emptyProgress, active: true, kind: "export", phase: "启动…" });
-    followProgress();
     try {
       const response = await fetchWithHeaders(`${baseUrl}/dataset-io/export`, {
         method: "POST",
@@ -337,6 +354,7 @@ const DatasetTransferSection: React.FC = () => {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "无法启动导出");
+      followProgress();
     } catch (error) {
       stopFollowing();
       setProgress({ ...emptyProgress, error: String(error) });
@@ -464,8 +482,7 @@ const DatasetTransferSection: React.FC = () => {
                       onChange={(e) => {
                         setImportPreset(e.target.value);
                         setInspectResult(null);
-                        const fmt = importFormats.find((f) => f.key === e.target.value);
-                        if (!fps) setFps(formatDefaultFps(fmt));
+                        if (e.target.value === "custom_hdf5") setAdvancedOpen(true);
                       }}
                       disabled={running}
                     >
@@ -507,6 +524,7 @@ const DatasetTransferSection: React.FC = () => {
                     <Label htmlFor="io-fps">FPS</Label>
                     <Input
                       id="io-fps"
+                      placeholder={`自动读取，缺失时用 ${formatDefaultFps(selectedImportFormat) || "格式默认值"}`}
                       value={fps}
                       onChange={(e) => setFps(e.target.value)}
                       inputMode="numeric"
@@ -537,10 +555,10 @@ const DatasetTransferSection: React.FC = () => {
                   ) : (
                     <ChevronRight className="w-3 h-3" />
                   )}
-                  字段映射（高级）
+                  字段映射与内容质检（高级）
                 </button>
                 {advancedOpen && (
-                  <div className="grid gap-3 md:grid-cols-2">
+                  <div className="grid gap-3 md:grid-cols-2" onChange={() => setInspectResult(null)}>
                     <div>
                       <Label htmlFor="io-state-key">state 字段</Label>
                       <Input
@@ -584,6 +602,22 @@ const DatasetTransferSection: React.FC = () => {
                         className="mt-1 bg-sky-50 border-sky-300 text-slate-900 font-mono text-xs"
                         disabled={running}
                       />
+                    </div>
+                    <div className="space-y-1 md:col-span-2">
+                      <Label htmlFor="io-profile">映射配置 JSON（可粘贴 CLI 配置）</Label>
+                      <textarea
+                        id="io-profile"
+                        className="w-full rounded-md border border-sky-300 bg-sky-50 p-2 font-mono text-xs text-slate-900"
+                        rows={5}
+                        value={profileText}
+                        onChange={(e) => setProfileText(e.target.value)}
+                        disabled={running}
+                        placeholder={'{\n  "state_order": [1, 0, 2], "action_order": [1, 0, 2],\n  "state_rad_to_deg": [0, 1], "action_rad_to_deg": [0, 1],\n  "content_qc": {"black_mean": 5, "blur_variance": 12, "image_stride": 10, "action_jump": 30}\n}'}
+                      />
+                      <p className="text-xs text-slate-600">
+                        列号从 0 开始，先重排再按输出列转角度。请排除夹爪列。填写配置后点“检测”核对首集。
+                        内容检查按阈值告警，保留所有帧。上方已填写的字段无需在 JSON 中重复。
+                      </p>
                     </div>
                   </div>
                 )}
@@ -708,9 +742,21 @@ const InspectSummary: React.FC<{ result: InspectResult }> = ({ result }) => {
       </div>
       {s.cameras?.length ? (
         <p className="mt-2 text-slate-600">
-          相机：{s.cameras.map((c) => `${c.name}${c.shape ? ` ${c.shape.join("×")}` : ""}`).join("，")}
+          相机：{s.cameras.map((c) => `${c.source} → ${c.name}${c.shape ? ` ${c.shape.join("×")}` : ""}`).join("，")}
         </p>
       ) : null}
+      {s.fields?.length ? (
+        <div className="mt-2 max-h-36 overflow-auto font-mono text-xs text-slate-700">
+          {s.fields.map((f) => <div key={f.key}>{f.key} · {f.dtype} · {f.shape.join("×")}</div>)}
+        </div>
+      ) : null}
+      {s.mapped && (
+        <div className="mt-2 break-all text-xs text-slate-700">
+          <p>映射后首集共 {s.mapped.frames} 帧 · 相机 {s.mapped.cameras.join(", ") || "无"}</p>
+          <p>首帧状态 [{s.mapped.first_state.map((n) => n.toFixed(3)).join(", ")}]</p>
+          <p>首帧动作 [{s.mapped.first_action.map((n) => n.toFixed(3)).join(", ")}]</p>
+        </div>
+      )}
       {s.warnings?.length ? (
         <p className="mt-2 text-amber-700">{s.warnings.join("；")}</p>
       ) : null}
@@ -753,6 +799,17 @@ const ResultCard: React.FC<{ result: IoResult }> = ({ result }) => {
             </li>
           ))}
         </ul>
+      ) : null}
+      {qc?.content?.samples.length ? (
+        <details className="text-xs text-slate-700">
+          <summary className="cursor-pointer">查看异常位置（从 0 编号，最多 20 条）</summary>
+          {qc.content.samples.map((sample, i) => (
+            <p key={i}>
+              第 {sample.episode} 集 · 帧 {sample.frame} · {sample.camera ?? `动作列 ${sample.column}`} ·
+              {sample.kind === "black" ? "平均灰度" : sample.kind === "blur" ? "拉普拉斯方差" : "相邻帧差值"} {sample.value}
+            </p>
+          ))}
+        </details>
       ) : null}
       {qc?.reminders?.length ? (
         <p className="text-xs text-amber-700/90">

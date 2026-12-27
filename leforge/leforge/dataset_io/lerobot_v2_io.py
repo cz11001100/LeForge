@@ -160,6 +160,7 @@ def iter_episodes(
     path: str | Path,
     mapping_state_key: str | None = None,
     mapping_action_key: str | None = None,
+    image_keys: dict[str, str] | None = None,
 ) -> Iterator[Episode]:
     import pandas as pd
 
@@ -167,12 +168,16 @@ def iter_episodes(
     info = _load_json(root / "meta" / "info.json")
     tasks = _tasks(root)
     fps = info.get("fps")
-    image_keys = _image_keys(info)
+    available = _image_keys(info)
+    if image_keys and not set(image_keys).issubset(available):
+        raise KeyError(f"LeRobot v2 图像字段不存在，可用字段 {available}")
+    cameras = image_keys or {key: sanitize_name(key.split(".")[-1]) for key in available}
     files = sorted(root.glob("data/chunk-*/*.parquet"), key=lambda p: natural_key(p.name))
     if not files:
         raise FileNotFoundError(f"{root} 下没有 data/chunk-*/*.parquet")
     state_key = mapping_state_key or "observation.state"
     action_key = mapping_action_key or "action"
+    features = info.get("features") or {}
     for index, file in enumerate(files):
         df = pd.read_parquet(file)
         if "frame_index" in df.columns:
@@ -183,20 +188,22 @@ def iter_episodes(
         action = np.stack(df[action_key].to_numpy()).astype(np.float32)
         length = int(min(len(state), len(action)))
         images: dict[str, list[np.ndarray]] = {}
-        for key in image_keys:
+        for key, camera in cameras.items():
             video = _video_path_for(root, df, key, index)
             if video is None:
                 raise FileNotFoundError(f"LeRobot v2 视频缺失：{key} episode {index}（{root}）")
             frames = _decode_video(video, length)
-            images[sanitize_name(key.split(".")[-1])] = frames[:length]
-        task = ""
-        if "task_index" in df.columns and len(df):
-            task = tasks.get(int(df["task_index"].iloc[0]), "")
+            images[camera] = frames[:length]
+        frame_tasks = [tasks.get(int(t), "") for t in df["task_index"]] if "task_index" in df.columns else None
+        task = frame_tasks[0] if frame_tasks else ""
         yield Episode(
             index=index,
             state=state[:length],
             action=action[:length],
             images=images,
             task=task,
+            frame_tasks=frame_tasks,
+            state_names=features.get(state_key, {}).get("names"),
+            action_names=features.get(action_key, {}).get("names"),
             fps=fps,
         ).cropped()

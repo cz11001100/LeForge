@@ -620,7 +620,8 @@ def dataset_episodes(repo_id: str) -> dict[str, Any]:
         }
         for e in _load_episodes_meta(dataset_root)
     ]
-    return {"episodes": episodes, "cameras": cameras, "fps": float(info.get("fps", 30))}
+    images = [key for key, ft in (info.get("features") or {}).items() if ft.get("dtype") == "image"]
+    return {"episodes": episodes, "cameras": cameras, "images": images, "fps": float(info.get("fps", 30))}
 
 
 def dataset_video_info(repo_id: str, episode: int, camera: str) -> dict[str, Any]:
@@ -661,14 +662,16 @@ def dataset_video_info(repo_id: str, episode: int, camera: str) -> dict[str, Any
     return {"path": path, **window}
 
 
-def dataset_episode_series(repo_id: str, episode: int, max_points: int = 400) -> dict[str, Any]:
+def dataset_episode_series(
+    repo_id: str, episode: int, max_points: int = 400, focus_frame: int | None = None
+) -> dict[str, Any]:
     """One episode's action/state curves, evenly downsampled."""
     import json
 
+    import numpy as np
+
     dataset_root = _dataset_root_checked(repo_id)
     info = json.loads((dataset_root / "meta" / "info.json").read_text(encoding="utf-8"))
-    names = (info.get("features") or {}).get("action", {}).get("names") or []
-    joint_names = [str(n).replace(".pos", "") for n in names]
 
     meta = next(
         (e for e in _load_episodes_meta(dataset_root) if e["episode_index"] == int(episode)), None
@@ -681,7 +684,7 @@ def dataset_episode_series(repo_id: str, episode: int, max_points: int = 400) ->
         ci, fi = int(meta["data/chunk_index"]), int(meta["data/file_index"])
         path = dataset_root / "data" / f"chunk-{ci:03d}" / f"file-{fi:03d}.parquet"
         if path.is_file():
-            df = pd.read_parquet(path)
+            df = pd.read_parquet(path, filters=[("episode_index", "=", episode)], use_threads=False)
     if df is None:
         files = sorted(dataset_root.glob("data/chunk-*/file-*.parquet"))
         if not files:
@@ -699,20 +702,46 @@ def dataset_episode_series(repo_id: str, episode: int, max_points: int = 400) ->
         if not parts:
             raise FileNotFoundError(f"No frames for episode {episode}")
         df = pd.concat(parts, ignore_index=True)
-    df = df[df["episode_index"].astype(int) == int(episode)].sort_values("frame_index")
+    df = df[df["episode_index"].astype(int) == int(episode)]
+    # Review findings use the physical row, even when frame_index itself is corrupt.
+    if focus_frame is None:
+        df = df.sort_values("frame_index")
     if df.empty:
         raise FileNotFoundError(f"No frames for episode {episode}")
 
     n = len(df)
     count = min(n, max_points)
     idx = [round(i * (n - 1) / max(1, count - 1)) for i in range(count)]
+    if focus_frame is not None and 0 <= focus_frame < n:
+        idx.extend(range(max(0, focus_frame - 1), min(n, focus_frame + 2)))
     idx = sorted(set(idx))
     sub = df.iloc[idx]
+
+    def curves(key):
+        if key not in sub:
+            return [], []
+        # Corrupt measurements must be visible as gaps and remain JSON-safe.
+        values = []
+        for row in sub[key]:
+            try:
+                vector = np.asarray(row, dtype=float).reshape(-1)
+                values.append([float(x) if np.isfinite(x) else None for x in vector])
+            except (ValueError, TypeError):
+                values.append([])
+        names = (info.get("features") or {}).get(key, {}).get("names") or []
+        width = max(map(len, values), default=0)
+        labels = [
+            str(names[i]).removesuffix(".pos") if isinstance(names, list) and i < len(names) else f"dim_{i}"
+            for i in range(width)
+        ]
+        return labels, values
+
+    action_names, action = curves("action")
+    state_names, state = curves("observation.state")
     return {
-        "joint_names": joint_names,
-        "frames": [int(f) for f in sub["frame_index"]],
-        "action": [[float(v) for v in row] for row in sub["action"]],
-        "state": [[float(v) for v in row] for row in sub["observation.state"]]
-        if "observation.state" in sub.columns
-        else [],
+        "joint_names": action_names,
+        "state_names": state_names,
+        "frames": idx if focus_frame is not None else [int(f) for f in sub["frame_index"]],
+        "action": action,
+        "state": state,
     }

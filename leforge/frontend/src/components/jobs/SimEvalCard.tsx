@@ -48,6 +48,9 @@ interface SimEvalConfig {
   maxSteps: string;
   batchSize: number;
   envHub: string;
+  task: string;
+  seed: number;
+  graspAssist: boolean;
   smooth: string;
   ensemble: string;
   replanSteps: string;
@@ -59,6 +62,9 @@ const DEFAULT_CONFIG: SimEvalConfig = {
   maxSteps: "400",
   batchSize: 1,
   envHub: DEFAULT_ENV_HUB,
+  task: "",
+  seed: 1000,
+  graspAssist: false,
   smooth: "0",
   ensemble: "",
   replanSteps: "20",
@@ -77,6 +83,8 @@ const loadConfig = (): SimEvalConfig => {
       batchSize: typeof p.batchSize === "number" ? p.batchSize : DEFAULT_CONFIG.batchSize,
       // Older saves pointed at the Hub copy of the same scene; prefer the builtin one.
       envHub: savedHub === LEGACY_ENV_HUB ? DEFAULT_CONFIG.envHub : savedHub,
+      task: typeof p.task === "string" ? p.task : DEFAULT_CONFIG.task,
+      seed: Number.isSafeInteger(p.seed) && p.seed >= 0 ? p.seed : DEFAULT_CONFIG.seed,
       smooth: typeof p.smooth === "string" ? p.smooth : DEFAULT_CONFIG.smooth,
       ensemble: typeof p.ensemble === "string" ? p.ensemble : DEFAULT_CONFIG.ensemble,
       replanSteps:
@@ -215,7 +223,11 @@ const HistoryTable: React.FC<{ history: SimEvalHistoryEntry[]; currentRunDir?: s
   const ranked = [...history].sort((a, b) => (b.pc_success ?? -1) - (a.pc_success ?? -1));
   return (
     <div className="space-y-2">
-      <div className="text-sm font-medium text-slate-700">Checkpoint 排序</div>
+      <div className="text-sm font-medium text-slate-700">
+        Checkpoint 排序 · {history[0].task || "默认任务"} · {history[0].variant_mode || "未记录分组"}
+        {history[0].seed != null && ` · 种子 ${history[0].seed}`}
+      </div>
+      <div className="text-xs text-slate-500 break-all">{history[0].env}</div>
       <div className="overflow-x-auto rounded-lg border border-sky-300">
         <table className="w-full text-xs">
           <thead>
@@ -269,6 +281,8 @@ const SimEvalCard: React.FC<{
   const [maxSteps, setMaxSteps] = useState(saved.maxSteps);
   const [batchSize, setBatchSize] = useState(saved.batchSize);
   const [envHub, setEnvHub] = useState(saved.envHub);
+  const [task, setTask] = useState(saved.task);
+  const [seed, setSeed] = useState(saved.seed);
   const [smooth, setSmooth] = useState(saved.smooth);
   const [ensemble, setEnsemble] = useState(saved.ensemble);
   const [replanSteps, setReplanSteps] = useState(saved.replanSteps);
@@ -295,6 +309,14 @@ const SimEvalCard: React.FC<{
   const localOnly = job.runner === "local" || job.runner === "imported";
   const knownEnv = envHub === "" || envOptions.some((o) => o.value === envHub);
   const customEnv = showCustomEnv || !knownEnv;
+  const selectedEnv = envOptions.find((option) => option.value === envHub);
+  const activeTask = selectedEnv?.tasks?.includes(task) ? task : selectedEnv?.default_task;
+  const rankings = new Map<string, SimEvalHistoryEntry[]>();
+  for (const row of history) {
+    const group = JSON.stringify([row.env, row.task, row.variant_mode, row.seed]);
+    if (!rankings.has(group)) rankings.set(group, []);
+    rankings.get(group)!.push(row);
+  }
   const running = state === "running";
 
   useEffect(() => {
@@ -382,6 +404,8 @@ const SimEvalCard: React.FC<{
       maxSteps,
       batchSize,
       envHub,
+      task: activeTask || "",
+      seed,
       smooth,
       ensemble,
       replanSteps,
@@ -400,6 +424,8 @@ const SimEvalCard: React.FC<{
         max_episode_steps: Math.max(1, Math.round(Number(maxSteps) || 400)),
         batch_size: batchSize,
         env_hub_path: envHub.trim(),
+        task: activeTask,
+        seed,
         action_smooth: Math.min(0.95, Math.max(0, Number(smooth) || 0)),
         temporal_ensemble: ensemble.trim() ? Number(ensemble) : undefined,
         replan_steps: Math.max(1, Math.round(Number(replanSteps) || 20)),
@@ -449,6 +475,7 @@ const SimEvalCard: React.FC<{
         // Keep the current list; the new scene is still selected below.
       }
       setEnvHub(entry.value);
+      setTask("");
       setShowCustomEnv(false);
       setShowNewEnv(false);
       setNewEnvName("");
@@ -563,6 +590,7 @@ const SimEvalCard: React.FC<{
                   return;
                 }
                 setShowCustomEnv(false);
+                setTask("");
                 setEnvHub(v === "builtin" ? "" : v);
               }}
             >
@@ -581,7 +609,7 @@ const SimEvalCard: React.FC<{
             {(showCustomEnv || !knownEnv) && (
               <Input
                 value={envHub}
-                onChange={(e) => setEnvHub(e.target.value)}
+                onChange={(e) => { setEnvHub(e.target.value); setTask(""); }}
                 placeholder="例如 username/repo 或 /path/to/env"
                 className="bg-sky-100 border-sky-300 text-slate-900 rounded-lg mt-1 font-mono text-xs"
               />
@@ -634,6 +662,30 @@ const SimEvalCard: React.FC<{
               抓取辅助（仅演示）
             </Label>
           </div>
+          {selectedEnv?.tasks?.length ? (
+            <div className="col-span-2">
+              <Field label="评测任务">
+                <Select value={activeTask} onValueChange={setTask} disabled={running}>
+                  <SelectTrigger className="bg-sky-100 border-sky-300 text-slate-900 rounded-lg mt-1">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {selectedEnv.tasks.map((name) => (
+                      <SelectItem key={name} value={name}>{name}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+          ) : null}
+          <Field label="起始随机种子">
+            <NumberInput
+              value={seed}
+              min={0}
+              onChange={(v) => v !== undefined && setSeed(Math.max(0, Math.round(v)))}
+              className="bg-sky-100 border-sky-300 text-slate-900 rounded-lg mt-1"
+            />
+          </Field>
           <Field label="场景变体">
             <Select value={variantMode} onValueChange={setVariantMode}>
               <SelectTrigger className="bg-sky-100 border-sky-300 text-slate-900 rounded-lg mt-1">
@@ -748,6 +800,9 @@ const SimEvalCard: React.FC<{
 
         {state === "done" && overall && (
           <>
+            {results?.task && (
+              <p className="text-sm text-slate-700">{results.task} · 起始种子 {results.seed}</p>
+            )}
             {results?.grasp_assist && (
               <div className="text-sm text-amber-800 bg-amber-100 border border-amber-300/60 rounded-lg p-3">
                 本次启用了抓取辅助，以下为辅助演示结果，不是纯策略成功率，也未计入 Checkpoint 排序。
@@ -873,6 +928,13 @@ const SimEvalCard: React.FC<{
                     </tr>
                   </thead>
                   <tbody>
+                    {Object.entries(results?.by_split ?? {}).map(([split, stats]) => (
+                      <tr key={split} className="border-t border-sky-200 bg-sky-50 font-medium text-slate-800">
+                        <td colSpan={2} className="px-3 py-2">{split === "train" ? "训练" : "留出"}合计</td>
+                        <td className="px-3 py-2 text-right">{stats.n_episodes}</td>
+                        <td className="px-3 py-2 text-right">{fmt(stats.pc_success, 1, "%")}</td>
+                      </tr>
+                    ))}
                     {(results?.variants ?? []).map((v) => (
                       <tr key={v.name} className="border-t border-sky-100">
                         <td className="px-3 py-2 text-slate-900 font-mono">{v.name}</td>
@@ -895,7 +957,9 @@ const SimEvalCard: React.FC<{
           </>
         )}
 
-        <HistoryTable history={history} currentRunDir={results?.run_dir} />
+        {Array.from(rankings, ([key, entries]) => (
+          <HistoryTable key={key} history={entries} currentRunDir={results?.run_dir} />
+        ))}
       </CardContent>
     </Card>
   );

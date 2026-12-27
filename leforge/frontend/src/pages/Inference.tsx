@@ -1,3 +1,4 @@
+import BuiltinSimTaskSelect from "@/components/BuiltinSimTaskSelect";
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -16,13 +17,6 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -602,15 +596,7 @@ const Inference: React.FC = () => {
             </span>
             {status.backend === "sim" && status.inference_active && (
               <div className="flex items-center gap-2">
-                <Select value={sceneTask} onValueChange={handleSceneSwitch} disabled={sceneLoading}>
-                  <SelectTrigger className="h-8 w-40 bg-sky-50 border-sky-300 text-slate-900">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent className="bg-sky-100 border-sky-300 text-slate-900">
-                    <SelectItem value="grasp the red ball">Red ball</SelectItem>
-                    <SelectItem value="grasp the blue ball">Blue ball</SelectItem>
-                  </SelectContent>
-                </Select>
+                <BuiltinSimTaskSelect value={sceneTask} onChange={handleSceneSwitch} disabled={sceneLoading} compact />
                 <Button
                   variant="outline"
                   size="sm"

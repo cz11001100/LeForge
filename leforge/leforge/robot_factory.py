@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .sim_runtime import envhub_cli_args, resolve_env_path, sim_env_kwargs
+from .sim_runtime import envhub_cli_args, resolve_robot_scene, sim_env_kwargs
 
 if TYPE_CHECKING:
     from lerobot.robots.config import RobotConfig
@@ -62,13 +62,14 @@ def create_robot_config(
         from lerobot.envs.configs import HubEnvConfig
         from lerobot.robots.sim_robot import SimRobotConfig
 
-        make_env_kwargs = sim_env_kwargs(sim_env, sim_task)
+        scene = resolve_robot_scene(sim_env, sim_task)
+        make_env_kwargs = sim_env_kwargs(scene, sim_task)
         if sim_episode_length is not None:
             make_env_kwargs["episode_length"] = max(1, int(sim_episode_length))
         return SimRobotConfig(
             id=DEFAULT_SIM_ROBOT_ID,
             env=HubEnvConfig(
-                hub_path=resolve_env_path(sim_env),
+                hub_path=scene,
                 trust_remote_code=True,
                 make_env_kwargs=make_env_kwargs,
             ),
@@ -101,13 +102,14 @@ def robot_cli_args(
     environment and must not be overridden.
     """
     if normalize_robot_backend(backend) == ROBOT_BACKEND_SIM:
+        scene = resolve_robot_scene(sim_env, sim_task)
         args = [
             "--robot.type=sim",
             f"--robot.id={DEFAULT_SIM_ROBOT_ID}",
             *envhub_cli_args(
                 prefix="--robot.env",
-                hub_path=resolve_env_path(sim_env),
-                make_env_kwargs=sim_env_kwargs(sim_env, sim_task),
+                hub_path=scene,
+                make_env_kwargs=sim_env_kwargs(scene, sim_task),
             ),
         ]
         if sim_task_id is not None:

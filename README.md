@@ -4,6 +4,8 @@ SO-100 / SO-101 机械臂的 LeRobot Web 工作台：在浏览器里完成标定
 
 主要功能：leader 主臂遥操、键盘 IK 遥操、数据集管理（Hub 拉取 / HDF5、Zarr 导入导出）、本地与 SSH / HuggingFace 云训练、策略评估、MuJoCo 仿真评测、BoN 数据飞轮、相机曝光与增益调节。
 
+[下一阶段开发指南](docs/next-phase.md) 介绍 SO-101 多任务判分、变体复测、数据字段映射与内容质检，并列出新场景、外部格式和真机对照的验收方法。
+
 ## Linux
 
 **一键安装**（Ubuntu 22.04+，装完运行 `leforge`，浏览器打开 http://localhost:8000）

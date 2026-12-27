@@ -58,6 +58,7 @@ import MergeSection from "@/components/dataset/MergeSection";
 import DatasetTransferSection from "@/components/dataset/DatasetTransferSection";
 import RolloutScoreCard from "@/components/jobs/RolloutScoreCard";
 import SarmTrainCard from "@/components/jobs/SarmTrainCard";
+import QualityPanel from "@/components/dataset/QualityPanel";
 import DatasetViewer from "@/components/datasets/DatasetViewer";
 
 type TabKey = "episodes" | "quality" | "scoring" | "tools";
@@ -140,7 +141,7 @@ const Upload = () => {
   const setTab = (next: TabKey) => {
     const n = new URLSearchParams(params);
     n.set("tab", next);
-    setParams(n, { replace: true });
+    setParams(n, { replace: true, state: location.state });
   };
 
   const [episodeQuery, setEpisodeQuery] = useState("");
@@ -183,6 +184,7 @@ const Upload = () => {
   // Which scorers already have a progress file for this dataset.
   const [scoredBackends, setScoredBackends] = useState<string[]>([]);
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [showSummary, setShowSummary] = useState(false);
 
   const loadDatasetInfo = React.useCallback(async () => {
     if (!initialDatasetInfo?.dataset_repo_id) {
@@ -213,7 +215,7 @@ const Upload = () => {
     } finally {
       setIsLoadingDatasetInfo(false);
     }
-  }, [initialDatasetInfo, navigate, toast, baseUrl, fetchWithHeaders]);
+  }, [initialDatasetInfo, baseUrl, fetchWithHeaders]);
 
   // Load actual dataset information from backend
   React.useEffect(() => {
@@ -857,7 +859,7 @@ const Upload = () => {
                         : "border-red-600/50 bg-red-100 text-red-700"
                     }`}
                   >
-                    {health.healthy ? "完整性 正常" : "完整性 异常"}
+                    {health.healthy ? "基础检查通过" : "基础检查异常"}
                   </span>
                 ) : null}
                 {scoredBackends.includes("robometer") ? (
@@ -1139,6 +1141,9 @@ const Upload = () => {
 
         {/* 质量：完整性检查与内容质检 */}
         <section className={tab === "quality" ? "space-y-6" : "hidden"}>
+          {datasetInfo.dataset_repo_id && (
+            <QualityPanel key={datasetInfo.dataset_repo_id} repoId={datasetInfo.dataset_repo_id} active={tab === "quality"} />
+          )}
           {checkingHealth && (
             <div className="bg-sky-100 rounded-lg p-4 border border-sky-300 flex items-center gap-3">
               <Loader2 className="w-5 h-5 text-blue-700 animate-spin" />
@@ -1160,13 +1165,18 @@ const Upload = () => {
             <div className="bg-green-100 border border-green-600/50 rounded-lg p-4 flex items-center gap-3">
               <CheckCircle className="w-5 h-5 text-green-700" />
               <span className="text-green-700 text-sm">
-                数据集完整，{health.total_episodes} 集全部文件可读
+                基础检查通过 · {health.total_episodes} 集回合表与数据分片可读，画面和同步结果请查看逐集质检。
               </span>
             </div>
           )}
 
           {datasetInfo.dataset_repo_id && (
-            <DatasetSummaryCard datasetRepoId={datasetInfo.dataset_repo_id} />
+            <div className="space-y-3">
+              <Button variant="outline" onClick={() => setShowSummary(!showSummary)} aria-expanded={showSummary}>
+                {showSummary ? "收起全量统计" : "查看全量统计与修复工具（读取所有数据分片）"}
+              </Button>
+              {showSummary && <DatasetSummaryCard datasetRepoId={datasetInfo.dataset_repo_id} />}
+            </div>
           )}
         </section>
 

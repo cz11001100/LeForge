@@ -39,6 +39,7 @@ from starlette.types import Scope
 
 # Import our custom recording functionality
 from . import datasets as dataset_browser, record as _record
+from .dataset_quality.api import router as dataset_quality_router
 from .datasets import analyze_dataset
 
 # Import our custom calibration functionality
@@ -231,6 +232,7 @@ _FLAVOR_CACHE_TTL_SECONDS = 300.0
 
 
 app = FastAPI()
+app.include_router(dataset_quality_router)
 
 # In dev mode the React app runs on :8080 while the API runs on :8000; in
 # prod they share an origin and CORS is unnecessary. allow_credentials with
@@ -868,8 +870,8 @@ def dataset_io_inspect(body: DatasetInspectRequest):
     from .dataset_io import inspect_source
 
     try:
-        return inspect_source(body.path, body.preset)
-    except (FileNotFoundError, ValueError, KeyError) as exc:
+        return inspect_source(body.path, body.preset, body.profile, body.fps)
+    except (OSError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -1284,10 +1286,12 @@ def get_dataset_video_window(repo_id: str, episode: int, camera: str):
 
 
 @app.get("/dataset-episode-series")
-def get_dataset_episode_series(repo_id: str, episode: int, max_points: int = 400):
+def get_dataset_episode_series(repo_id: str, episode: int, max_points: int = 400, focus_frame: int | None = None):
     """One episode's action/state curves for the local viewer."""
     try:
-        return dataset_browser.dataset_episode_series(repo_id, episode, max_points=max_points)
+        return dataset_browser.dataset_episode_series(
+            repo_id, episode, max_points=max_points, focus_frame=focus_frame
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -1745,10 +1749,11 @@ class SimEvalOptions(BaseModel):
     step: int | None = None
     n_episodes: int = 10
     batch_size: int = 1
-    seed: int = 1000
+    seed: int = Field(default=1000, ge=0, le=2**32 - 1)
     # Empty = the scene vendored in this repo (sim/so101-tabletop-mujoco);
     # a Hub repo id or a local directory path overrides it.
     env_hub_path: str = ""
+    task: str = ""
     # Real-rig episodes run ~20 s; the env's own 3600-step default would make
     # every sim episode two minutes long.
     max_episode_steps: int | None = 400

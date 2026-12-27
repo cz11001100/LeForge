@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gc
 import itertools
+import json
 import logging
 import shutil
 import threading
@@ -24,7 +25,9 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from .common import Episode, dataset_dir, jsonable, safe_repo_id, to_rgb_uint8
-from .formats import format_by_key, inspect_source
+from .content_qc import ContentReport
+from .formats import format_by_key, inspect_source, read_episodes
+from .profile import ImportProfile
 from .qc import lerobot_qc, verify_export
 
 logger = logging.getLogger(__name__)
@@ -32,16 +35,12 @@ logger = logging.getLogger(__name__)
 ProgressCb = Callable[..., None]
 
 
-class ImportRequest(BaseModel):
+class ImportRequest(ImportProfile):
     preset: str
     source_path: str
     target_repo_id: str
-    fps: float | None = None
+    fps: float | None = Field(default=None, gt=0)
     task: str | None = None
-    state_key: str | None = None
-    action_key: str | None = None
-    image_keys: dict[str, str] | None = None
-    joint_names: list[str] | None = None
     robot_type: str | None = None
     video: bool = True
 
@@ -54,6 +53,8 @@ class ExportRequest(BaseModel):
 
 
 class InspectRequest(BaseModel):
+    profile: ImportProfile | None = None
+    fps: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     path: str
     preset: str | None = None
 
@@ -195,9 +196,8 @@ def _prepare_output(path: str | Path, preset: str) -> Path:
             raise FileExistsError(f"输出文件已存在：{out}")
         out.parent.mkdir(parents=True, exist_ok=True)
         return out
-    if out.exists():
-        if not out.is_dir() or any(out.iterdir()):
-            raise FileExistsError(f"输出目录已存在且非空：{out}")
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise FileExistsError(f"输出目录已存在且非空：{out}")
     out.parent.mkdir(parents=True, exist_ok=True)
     return out
 
@@ -236,11 +236,19 @@ def _feature_dict(
     state_dim = int(episode.state.shape[1])
     action_dim = int(episode.action.shape[1])
     base_names = joint_names or []
-    state_names = base_names if len(base_names) == state_dim else [f"joint_{i}" for i in range(state_dim)]
-    action_names = base_names if len(base_names) == action_dim else [f"joint_{i}" for i in range(action_dim)]
+    state_names = base_names if len(base_names) == state_dim else episode.state_names
+    action_names = base_names if len(base_names) == action_dim else episode.action_names
     features: dict[str, Any] = {
-        "action": {"dtype": "float32", "shape": (action_dim,), "names": action_names},
-        "observation.state": {"dtype": "float32", "shape": (state_dim,), "names": state_names},
+        "action": {
+            "dtype": "float32",
+            "shape": (action_dim,),
+            "names": action_names or [f"joint_{i}" for i in range(action_dim)],
+        },
+        "observation.state": {
+            "dtype": "float32",
+            "shape": (state_dim,),
+            "names": state_names or [f"joint_{i}" for i in range(state_dim)],
+        },
     }
     for camera, frames in episode.images.items():
         if not frames:
@@ -261,7 +269,7 @@ def _add_episode(dataset: Any, episode: Episode, fallback_task: str) -> None:
         frame: dict[str, Any] = {
             "action": np.asarray(episode.action[i], dtype=np.float32),
             "observation.state": np.asarray(episode.state[i], dtype=np.float32),
-            "task": task,
+            "task": (episode.frame_tasks[i] or task) if episode.frame_tasks is not None else task,
         }
         for camera, frames in episode.images.items():
             frame[f"observation.images.{camera}"] = frames[i]
@@ -275,53 +283,24 @@ def run_import_sync(request: ImportRequest, progress: ProgressCb | None = None) 
     if not source.exists():
         raise FileNotFoundError(f"源路径不存在：{source}")
     repo_id = safe_repo_id(request.target_repo_id)
-    target, existed = _prepare_target(repo_id)
 
     _update(phase="识别源格式…", percent=2)
     inspection = inspect_source(source, request.preset)
     summary = inspection["summary"]
-    if fmt["kind"] == "zarr" and request.image_keys:
-        raise ValueError("Zarr 导入暂不支持 image_keys 重命名，相机名按数组名自动生成")
     fps = float(request.fps or summary.get("fps") or fmt["defaults"]["fps"])
     task = request.task or summary.get("task") or ""
-    if fps <= 0:
-        raise ValueError("fps 必须大于 0")
+    if not np.isfinite(fps) or round(fps) <= 0:
+        raise ValueError("fps 取整后必须大于 0")
 
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
-    from . import hdf5_io, zarr_io
-
     _update(phase="读取首集…", percent=5)
-    if fmt["kind"] == "hdf5":
-        mapping = hdf5_io.Hdf5Mapping(
-            fps=fps,
-            task=task or None,
-            state_key=request.state_key,
-            action_key=request.action_key,
-            image_keys=request.image_keys,
-            joint_names=request.joint_names,
-        )
-        episodes = hdf5_io.iter_episodes(source, request.preset, mapping)
-    elif fmt["kind"] == "zarr":
-        episodes = zarr_io.iter_episodes(
-            source,
-            mapping_state_key=request.state_key,
-            mapping_action_key=request.action_key,
-        )
-    else:  # lerobot_v2
-        from . import lerobot_v2_io
-
-        episodes = lerobot_v2_io.iter_episodes(
-            source,
-            mapping_state_key=request.state_key,
-            mapping_action_key=request.action_key,
-        )
-
+    episodes = read_episodes(source, request.preset, request, fps, request.task or "")
+    content = ContentReport(request.content_qc) if request.content_qc else None
     try:
         first = next(episodes)
     except StopIteration as exc:
         raise ValueError("源数据中没有可转换的 episode") from exc
-    first = first.cropped()
     if first.length == 0:
         raise ValueError("首集没有任何帧")
 
@@ -332,6 +311,7 @@ def run_import_sync(request: ImportRequest, progress: ProgressCb | None = None) 
     total_episodes = max(int(summary.get("episode_count") or 0), 1)
     _update(phase="创建 LeRobot 数据集…", percent=8, total=total_episodes)
 
+    target, _ = _prepare_target(repo_id)
     dataset = LeRobotDataset.create(
         repo_id,
         int(round(fps)),
@@ -344,7 +324,6 @@ def run_import_sync(request: ImportRequest, progress: ProgressCb | None = None) 
     saved = 0
     try:
         for episode in itertools.chain([first], episodes):
-            episode = episode.cropped()
             if episode.length == 0:
                 continue
             if set(episode.images) != set(camera_shapes):
@@ -364,6 +343,8 @@ def run_import_sync(request: ImportRequest, progress: ProgressCb | None = None) 
                     f"{episode.state.shape[1]}/{episode.action.shape[1]} 与首集 "
                     f"{state_dim}/{action_dim} 不一致"
                 )
+            if content:
+                content.add(episode)
             _add_episode(dataset, episode, task)
             frame_count += episode.length
             saved += 1
@@ -375,9 +356,19 @@ def run_import_sync(request: ImportRequest, progress: ProgressCb | None = None) 
                 total=total_episodes,
             )
             if progress:
-                progress(current=saved, total=total_episodes, frames=frames)
+                progress(current=saved, total=total_episodes, frames=frame_count)
         _update(phase="收尾（写入元数据与视频索引）…", percent=92)
         dataset.finalize()
+        profile = request.model_dump(include=set(ImportProfile.model_fields), exclude_defaults=True)
+        if profile or request.preset == "custom_hdf5":
+            report = {
+                "preset": request.preset,
+                "profile": profile,
+                "content": content.summary() if content else None,
+            }
+            (target / "meta" / "leforge_import.json").write_text(
+                json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
     except Exception:
         dataset = None
         gc.collect()
@@ -391,6 +382,22 @@ def run_import_sync(request: ImportRequest, progress: ProgressCb | None = None) 
 
     _update(phase="自动质检…", percent=95)
     qc = lerobot_qc(repo_id)
+    if content:
+        qc["content"] = content.summary()
+        counts = content.counts
+        passed = not any(counts.values())
+        qc["ok"] = qc["ok"] and passed
+        qc["checks"].insert(
+            0,
+            {
+                "name": "内容抽检",
+                "ok": passed,
+                "detail": (
+                    f"检查 {content.images_checked} 张图像和 {content.action_pairs_checked} 对相邻动作，"
+                    f"黑帧 {counts['black']}，疑似模糊 {counts['blur']}，动作跳变 {counts['action_jump']}"
+                ),
+            },
+        )
     return {
         "repo_id": repo_id,
         "root": str(target),
@@ -409,7 +416,9 @@ def _as_numpy(value: Any) -> np.ndarray:
     return np.asarray(value)
 
 
-def _iter_lerobot_episodes(dataset: Any, progress: ProgressCb | None = None) -> Iterator[Episode]:
+def _iter_lerobot_episodes(
+    dataset: Any, progress: ProgressCb | None = None, *, skip_images: frozenset[str] = frozenset()
+) -> Iterator[Episode]:
     total = len(dataset)
     current: dict[str, Any] | None = None
     for i in range(total):
@@ -419,14 +428,22 @@ def _iter_lerobot_episodes(dataset: Any, progress: ProgressCb | None = None) -> 
             yield _finish_episode(current)
             current = None
         if current is None:
-            current = {"index": episode_index, "state": [], "action": [], "images": {}, "task": ""}
+            current = {
+                "index": episode_index,
+                "state": [],
+                "action": [],
+                "images": {},
+                "task": "",
+                "frame_tasks": [],
+            }
         current["state"].append(_as_numpy(frame["observation.state"]).reshape(-1))
         current["action"].append(_as_numpy(frame["action"]).reshape(-1))
         for key, value in frame.items():
-            if key.startswith("observation.images."):
+            if key.startswith("observation.images.") and key not in skip_images:
                 camera = key[len("observation.images.") :]
                 current["images"].setdefault(camera, []).append(to_rgb_uint8(value))
         task = frame.get("task")
+        current["frame_tasks"].append(task if isinstance(task, str) else "")
         if isinstance(task, str) and task:
             current["task"] = task
         if progress and (i % max(1, total // 100) == 0 or i == total - 1):
@@ -440,8 +457,9 @@ def _finish_episode(buffer: dict[str, Any]) -> Episode:
         index=int(buffer["index"]),
         state=np.stack(buffer["state"], axis=0) if buffer["state"] else np.zeros((0, 0), np.float32),
         action=np.stack(buffer["action"], axis=0) if buffer["action"] else np.zeros((0, 0), np.float32),
-        images={k: v for k, v in buffer["images"].items()},
+        images=dict(buffer["images"]),
         task=buffer["task"],
+        frame_tasks=buffer["frame_tasks"],
     ).cropped()
 
 
@@ -458,7 +476,7 @@ def run_export_sync(request: ExportRequest, progress: ProgressCb | None = None) 
     from . import hdf5_io, zarr_io
 
     _update(phase="打开数据集…", percent=3)
-    dataset = LeRobotDataset(repo_id, root=root)
+    dataset = LeRobotDataset(repo_id, root=root, return_uint8=True)
     fps = float(dataset.fps)
     total = len(dataset)
     _update(phase=f"读取 {total} 帧…", percent=5, total=total)
@@ -467,7 +485,12 @@ def run_export_sync(request: ExportRequest, progress: ProgressCb | None = None) 
         if total:
             _update(percent=min(5 + int(80 * current / total), 85), current=current, total=total)
 
-    episodes = _iter_lerobot_episodes(dataset, progress=on_frames)
+    excluded_images = frozenset()
+    if request.preset == "lerobot_v2":
+        from lerobot.configs.video import is_depth_map
+
+        excluded_images = frozenset(key for key, value in dataset.features.items() if is_depth_map(value))
+    episodes = _iter_lerobot_episodes(dataset, progress=on_frames, skip_images=excluded_images)
 
     if fmt["kind"] == "hdf5":
         result = hdf5_io.export_episodes(
@@ -477,11 +500,27 @@ def run_export_sync(request: ExportRequest, progress: ProgressCb | None = None) 
             fps=fps,
             quality=request.quality,
         )
+    elif request.preset == "lerobot_v2":
+        from . import v2_export
+
+        result = v2_export.export_episodes(
+            episodes,
+            out,
+            fps=int(fps),
+            quality=request.quality,
+            features=dataset.features,
+            robot_type=dataset.meta.robot_type,
+        )
     else:
         result = zarr_io.export_episodes(episodes, out, fps=fps)
 
     _update(phase="回读并质检…", percent=90)
     qc = verify_export(request.preset, result["path"])
+    if request.preset == "lerobot_v2":
+        qc["reminders"] = [
+            *qc["reminders"],
+            "v2.1 输出包含状态、动作、任务和 RGB，不包含奖励或其他自定义字段。",
+        ]
     return {
         "repo_id": repo_id,
         "preset": request.preset,

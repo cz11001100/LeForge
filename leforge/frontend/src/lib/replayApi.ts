@@ -235,14 +235,16 @@ export interface ViewerEpisode {
 export interface DatasetEpisodesInfo {
   episodes: ViewerEpisode[];
   cameras: string[];
+  images?: string[];
   fps: number;
 }
 
 export interface EpisodeSeries {
   joint_names: string[];
+  state_names?: string[];
   frames: number[];
-  action: number[][];
-  state: number[][];
+  action: (number | null)[][];
+  state: (number | null)[][];
 }
 
 export async function getDatasetEpisodes(
@@ -285,11 +287,13 @@ export async function getDatasetEpisodeSeries(
   repoId: string,
   episode: number,
   signal?: AbortSignal,
+  focusFrame?: number,
 ): Promise<EpisodeSeries> {
   return apiRequest<EpisodeSeries>(
     baseUrl,
     fetcher,
-    `/dataset-episode-series?repo_id=${encodeURIComponent(repoId)}&episode=${episode}`,
+    `/dataset-episode-series?repo_id=${encodeURIComponent(repoId)}&episode=${episode}` +
+      (focusFrame == null ? "" : "&focus_frame=" + focusFrame),
     { signal, action: "Get episode series" },
   );
 }

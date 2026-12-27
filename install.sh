@@ -466,7 +466,7 @@ FAILED_STEP="步骤5 安装 LeForge"
 info "安装 LeForge 依赖..."
 uv pip install --python "$VENV_PY" \
     "fastapi[standard]>=0.115.12" "websockets>=15.0.1" "uvicorn>=0.24.0" \
-    "psutil>=5.9.0" "paramiko>=3.4.0"
+    "psutil>=5.9.0" "paramiko>=3.4.0" "h5py>=3.10" "zarr>=2.18,<3"
 info "安装 LeForge..."
 uv pip install --python "$VENV_PY" --no-deps -e "$ROOT/leforge"
 

@@ -22,7 +22,7 @@ from .common import dataset_dir
 
 MAPPING_REMINDERS = [
     "动作语义：绝对关节位置 / 增量动作 / 笛卡尔空间，转换器不会自动改写",
-    "单位与坐标系：弧度与角度、米与毫米、四元数顺序（wxyz/xyzw）、相机外参",
+    "仅显式选中的输出列会从弧度转角度。请复核米与毫米、四元数顺序（wxyz/xyzw）和相机外参",
     "归一化统计：LeRobot 会基于新数据重算 mean/std，旧数据集的统计值不能复用",
 ]
 
@@ -47,7 +47,7 @@ def lerobot_qc(repo_id: str) -> dict[str, Any]:
         return {"ok": False, "checks": checks, "stats": stats, "reminders": MAPPING_REMINDERS}
 
     info = json.loads(info_path.read_text(encoding="utf-8"))
-    cameras = [k for k, ft in (info.get("features") or {}).items() if ft.get("dtype") == "video"]
+    cameras = [k for k, ft in (info.get("features") or {}).items() if ft.get("dtype") in ("video", "image")]
     stats.update(
         episodes=int(info.get("total_episodes", 0)),
         frames=int(info.get("total_frames", 0)),
@@ -100,6 +100,10 @@ def verify_export(preset: str, path: str | Path) -> dict[str, Any]:
         from . import zarr_io
 
         report = zarr_io.verify(path)
+    elif preset == "lerobot_v2":
+        from . import v2_export
+
+        report = v2_export.verify(Path(path))
     else:
         raise ValueError(f"未知导出格式 {preset!r}")
     report["reminders"] = MAPPING_REMINDERS

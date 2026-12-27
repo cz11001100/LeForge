@@ -1,0 +1,17 @@
+{
+  "train": [
+    {"name": "center", "randomize": {}},
+    {"name": "near", "randomize": {"ball_workspace": {"x": [-12, 4], "y": [13, 25]}}}
+  ],
+  "holdout": [
+    {
+      "name": "shifted_bin",
+      "randomize": {
+        "bodies": {"bin": {"pos": [0.015, 0.012, 0], "yaw": 0.07}},
+        "ball_workspace": {"x": [-14, 1], "y": [22, 35]},
+        "ball_physics": {"mass": [0.8, 1.2], "friction": [0.8, 1.25]},
+        "camera_noise": {"gain": [0.93, 1.07], "sigma": [0.001, 0.008]}
+      }
+    }
+  ]
+}

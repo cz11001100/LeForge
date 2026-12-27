@@ -34,15 +34,17 @@ import numpy as np
 from lerobot.configs import PreTrainedConfig
 from lerobot.configs.video import RGBEncoderConfig
 from lerobot.datasets import LeRobotDataset
-from lerobot.robots.sim_robot import SimRobotConfig
+from lerobot.robots.sim_robot import SimRobot, SimRobotConfig
 from lerobot.rollout.configs import BaseStrategyConfig, RolloutConfig
 from lerobot.rollout.context import build_rollout_context
 from lerobot.rollout.strategies import create_strategy
 from lerobot.rollout.strategies.core import send_next_action
-from lerobot.utils.constants import ACTION, OBS_STR
+from lerobot.utils.constants import ACTION, OBS_ENV_STATE, OBS_STR
 from lerobot.utils.cycle_timer import CycleTimer
-from lerobot.utils.feature_utils import build_dataset_frame
+from lerobot.utils.feature_utils import build_dataset_frame, hw_to_dataset_features
+from lerobot.utils.random_utils import set_seed
 
+from .grasp_task import TASKS, checkpoint_task_inputs, task_feature
 from .robot_factory import create_robot_config
 from .sim_runtime import sim_scene_kwargs
 
@@ -119,6 +121,124 @@ def _write_eval_info(
     return info
 
 
+class _RolloutController:
+    """Keep standard checkpoints on LeRobot's rollout engine."""
+
+    def __init__(self, args, robot_config, task, shutdown):
+        policy_config = PreTrainedConfig.from_pretrained(args.policy_path)
+        policy_config.pretrained_path = args.policy_path
+        self.task_inputs = checkpoint_task_inputs(
+            Path(args.policy_path), policy_config, robot_config.env.make_env_kwargs, task
+        )
+        if self.task_inputs:
+            # SimRobot checks the scene descriptor before constructing the inference engine.
+            robot_config.env.make_env_kwargs["instruction_choices"] = list(TASKS)
+        if args.replan_steps > 0 and policy_config.type == "act":
+            policy_config.n_action_steps = args.replan_steps
+        if args.temporal_ensemble is not None:
+            policy_config.temporal_ensemble_coeff = args.temporal_ensemble
+
+        cfg = RolloutConfig(
+            robot=robot_config,
+            policy=policy_config,
+            strategy=BaseStrategyConfig(),
+            fps=30,
+            duration=0,
+            task=task,
+            device=_device(args.device),
+            play_sounds=False,
+            return_to_initial_position=False,
+        )
+        ctx = build_rollout_context(cfg, shutdown)
+        if self.task_inputs:
+            # send_next_action and the evaluation recording share this frame schema.
+            ctx.data.dataset_features[OBS_ENV_STATE] = task_feature()
+        strategy = create_strategy(cfg.strategy)
+        strategy.setup(ctx)
+        robot = ctx.hardware.robot_wrapper
+        engine = strategy._require_engine()
+        interpolator = strategy._require_interpolator()
+        timer = CycleTimer(cfg.fps, interpolator.multiplier, records_data=False)
+
+        self.ctx, self.strategy, self.engine = ctx, strategy, engine
+        self.interpolator, self.timer = interpolator, timer
+        self.robot, self.sim = robot, robot.inner
+        self.features = ctx.data.dataset_features
+        self.threads_per_camera = cfg.dataset.num_image_writer_threads_per_camera if cfg.dataset else 4
+
+    def reset(self):
+        self.strategy.reset_control_state()
+        self.engine.resume()
+        self.timer.restart()
+
+    def step(self, obs):
+        if self.task_inputs:
+            # SimRobot flattens joints and cameras only. Match the scene's public instruction.
+            if not np.array_equal(self.sim.latest.obs[OBS_ENV_STATE][0], list(self.task_inputs.values())):
+                raise ValueError("Scene and policy instructions differ")
+            obs = {**obs, **self.task_inputs}
+        processed = self.strategy._process_observation_and_notify(self.ctx.processors, obs)
+        return processed, send_next_action(processed, obs, self.ctx, self.interpolator, self.timer)
+
+    def wait(self):
+        self.timer.wait()
+
+    def close(self):
+        self.strategy.teardown(self.ctx)
+
+
+class _GraspController:
+    """Run the local feature adapter through SimRobot, retaining normal recordings."""
+
+    threads_per_camera = 4
+
+    def __init__(self, args, robot_config, task):
+        import torch
+
+        from .grasp_act import GraspACT
+        from .keyboard_ee import SO101_MOTOR_NAMES
+
+        kwargs = robot_config.env.make_env_kwargs
+        if args.grasp_assist or kwargs.get("grasp_assist"):
+            raise ValueError("抓球 ACT 仅支持关闭抓取辅助的仿真评测")
+        if task not in ("grasp the red ball", "grasp the blue ball") or kwargs["instruction"] != task:
+            raise ValueError("抓球 ACT 只支持抓取红球或蓝球")
+        if kwargs["cameras"].get("up") != "top":
+            raise ValueError("抓球 ACT 需要 up 顶视相机")
+        kwargs["grasp_hold_seconds"] = max(4.0, float(kwargs.get("grasp_hold_seconds", 4.0)))
+        self.target = "red_ball" if task == "grasp the red ball" else "blue_ball"
+        self.names = [f"{motor}.pos" for motor in SO101_MOTOR_NAMES]
+        torch.set_num_threads(1)
+        self.policy = GraspACT(Path(args.policy_path), temporal_ensemble=args.temporal_ensemble)
+        self.robot = self.sim = SimRobot(robot_config)
+        self.features = {
+            **hw_to_dataset_features(self.robot.observation_features, OBS_STR),
+            **hw_to_dataset_features(self.robot.action_features, ACTION),
+        }
+        self.robot.connect()
+
+    def reset(self):
+        self.first = True
+
+    def step(self, obs):
+        joints = np.array([obs[name] for name in self.names], dtype=np.float32)
+        if self.first:
+            self.first = False
+            self.visible = self.policy.reset(obs["up"], self.target)
+        # A missing target leaves the arm in place. Never substitute a pose
+        # from the simulator or a command from the demonstrator.
+        command = self.policy.act(joints) if self.visible else joints
+        sent = self.robot.send_action(dict(zip(self.names, command, strict=True)))
+        return obs, {"action": sent}
+
+    def wait(self):
+        # SimRobot advances its fixed physics clock on each send_action.
+        pass
+
+    def close(self):
+        self.robot.disconnect()
+
+
 def run(args: argparse.Namespace) -> dict:
     import cv2
 
@@ -130,6 +250,7 @@ def run(args: argparse.Namespace) -> dict:
     recordings_dir.mkdir(parents=True, exist_ok=True)
 
     env_extra = json.loads(args.env_extra or "{}")
+    set_seed(args.seed)
     task = args.task or str(env_extra.get("instruction") or "grasp the red ball")
     env_kwargs = sim_scene_kwargs(
         instruction=task,
@@ -147,32 +268,12 @@ def run(args: argparse.Namespace) -> dict:
     assert isinstance(robot_config, SimRobotConfig)
     robot_config.env.make_env_kwargs = env_kwargs
 
-    policy_config = PreTrainedConfig.from_pretrained(args.policy_path)
-    policy_config.pretrained_path = args.policy_path
-    if args.replan_steps > 0:
-        policy_config.n_action_steps = args.replan_steps
-    if args.temporal_ensemble is not None:
-        policy_config.temporal_ensemble_coeff = args.temporal_ensemble
-
-    cfg = RolloutConfig(
-        robot=robot_config,
-        policy=policy_config,
-        strategy=BaseStrategyConfig(),
-        fps=30,
-        duration=0,
-        task=task,
-        device=_device(args.device),
-        play_sounds=False,
-        return_to_initial_position=False,
-    )
     shutdown = threading.Event()
-    ctx = build_rollout_context(cfg, shutdown)
-    strategy = create_strategy(cfg.strategy)
-    strategy.setup(ctx)
-    robot = ctx.hardware.robot_wrapper
-    engine = strategy._require_engine()
-    interpolator = strategy._require_interpolator()
-    timer = CycleTimer(cfg.fps, interpolator.multiplier, records_data=False)
+    if (Path(args.policy_path) / "grasp_act.json").is_file():
+        controller = _GraspController(args, robot_config, task)
+    else:
+        controller = _RolloutController(args, robot_config, task, shutdown)
+    robot = controller.robot
 
     rows: list[dict] = []
     video_paths: list[str] = []
@@ -180,25 +281,23 @@ def run(args: argparse.Namespace) -> dict:
     try:
         for episode in range(args.n_episodes):
             logger.info("SimRobot eval episode %d/%d starting", episode + 1, args.n_episodes)
-            robot.start_episode(seed=args.seed + episode)
-            strategy.reset_control_state()
-            engine.resume()
-            timer.restart()
+            episode_seed = (args.seed + episode) % 2**32
+            set_seed(episode_seed)
+            robot.start_episode(seed=episode_seed)
+            controller.reset()
 
             dataset = LeRobotDataset.create(
                 f"eval_recording_{episode}",
-                fps=cfg.fps,
+                fps=30,
                 root=recordings_dir / f"env_{episode}",
                 robot_type=robot.robot_type,
-                features=ctx.data.dataset_features,
+                features=controller.features,
                 use_videos=True,
                 streaming_encoding=True,
                 batch_encoding_size=1,
                 rgb_encoder=RGBEncoderConfig(vcodec="h264", preset="fast", crf=23),
                 image_writer_processes=0,
-                image_writer_threads=cfg.dataset.num_image_writer_threads_per_camera * len(robot.cameras)
-                if cfg.dataset
-                else 4 * len(robot.cameras),
+                image_writer_threads=controller.threads_per_camera * len(robot.cameras),
             )
             video_path = videos_dir / f"episode_{episode}.mp4"
             writer = None
@@ -211,7 +310,7 @@ def run(args: argparse.Namespace) -> dict:
                     writer = cv2.VideoWriter(
                         str(video_path),
                         cv2.VideoWriter_fourcc(*"mp4v"),
-                        cfg.fps,
+                        30,
                         (width, height),
                     )
                     if not writer.isOpened():
@@ -220,12 +319,8 @@ def run(args: argparse.Namespace) -> dict:
                         writer = None
 
                 while frame_count < args.max_episode_steps and not shutdown.is_set():
-                    if frame_count == 0:
-                        obs = first_obs
-                    else:
-                        obs = robot.get_observation()
-                    obs_processed = strategy._process_observation_and_notify(ctx.processors, obs)
-                    step = send_next_action(obs_processed, obs, ctx, interpolator, timer)
+                    obs = first_obs if frame_count == 0 else robot.get_observation()
+                    obs_processed, step = controller.step(obs)
                     if step is not None:
                         observation_frame = build_dataset_frame(
                             dataset.features, obs_processed, prefix=OBS_STR
@@ -237,9 +332,9 @@ def run(args: argparse.Namespace) -> dict:
                             view = _three_view_frame(obs)
                             if view is not None:
                                 writer.write(cv2.cvtColor(view, cv2.COLOR_RGB2BGR))
-                    if robot.inner.episode_ended:
+                    if controller.sim.episode_ended:
                         break
-                    timer.wait()
+                    controller.wait()
             finally:
                 if writer is not None:
                     writer.release()
@@ -249,13 +344,14 @@ def run(args: argparse.Namespace) -> dict:
                     dataset.clear_episode_buffer()
                 dataset.finalize()
 
-            latest = robot.inner.latest
+            latest = controller.sim.latest
             metrics = {
                 key: float(np.asarray(value).reshape(-1)[0])
                 for key, value in (latest.metrics if latest is not None else {}).items()
             }
             row = {
                 "episode": episode,
+                "seed": episode_seed,
                 "task": task,
                 "success": bool(latest.is_success[0]) if latest is not None else False,
                 "reward": float(latest.reward[0]) if latest is not None else 0.0,
@@ -276,7 +372,7 @@ def run(args: argparse.Namespace) -> dict:
             print(f"Stepping through eval batches: {episode + 1}/{args.n_episodes} [{episode + 1}/{args.n_episodes}]", flush=True)
     finally:
         shutdown.set()
-        strategy.teardown(ctx)
+        controller.close()
 
     return _write_eval_info(run_dir, rows, video_paths, time.perf_counter() - started)
 

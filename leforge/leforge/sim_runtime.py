@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +55,91 @@ def resolve_env_path(value: str | None) -> str:
         logger.warning("内置仿真场景缺失，回退 Hub 环境 %s", DEFAULT_ENV_HUB)
         return DEFAULT_ENV_HUB
     return value
+
+
+def bin_scene_dir() -> Path | None:
+    tabletop = builtin_scene_dir()
+    if tabletop is not None:
+        scene = tabletop.with_name("so101-bin-mujoco")
+        if (scene / "env.py").is_file() and (scene / "so101_bin.xml").is_file():
+            return scene
+    return None
+
+
+def resolve_robot_scene(value: str | None, instruction: str | None) -> str:
+    """Resolve the bin scene from its task when recording or replay omits an environment."""
+    if not (value or "").strip() and instruction:
+        scene = bin_scene_dir()
+        if scene is not None and instruction in scene_profile(str(scene)).tasks:
+            return str(scene)
+    return resolve_env_path(value)
+
+
+@dataclass(frozen=True)
+class SceneProfile:
+    tabletop: bool
+    tasks: tuple[str, ...] = ()
+    default_task: str = ""
+    expert_tasks: tuple[str, ...] = ()
+
+
+def scene_profile(env_path: str) -> SceneProfile:
+    """Read local capabilities without importing or running an environment."""
+    layout = Path(env_path) / "layout.json"
+    legacy = Path(env_path).name == "so101-tabletop-mujoco"
+    if not layout.is_file():
+        return SceneProfile(legacy)
+    try:
+        task = json.loads(layout.read_text(encoding="utf-8-sig")).get("task") or {}
+    except (ValueError, OSError, AttributeError) as exc:
+        if legacy:
+            raise ValueError(f"无法读取场景配置 {layout}，{exc}") from exc
+        return SceneProfile(False)
+    if not isinstance(task, dict) or "runtime" not in task:
+        return SceneProfile(legacy)
+    if task["runtime"] != "so101_tabletop":
+        return SceneProfile(False)
+    goals = task.get("goals")
+    default = task.get("instruction")
+    if not isinstance(goals, dict) or not isinstance(default, str) or default not in goals:
+        raise ValueError(f"{layout} 的 task.instruction 必须对应一个 task.goals 条目")
+    for name, spec in goals.items():
+        if not name.strip() or not isinstance(spec, dict) or not spec.get("target") or not spec.get("goal"):
+            raise ValueError(f"{layout} 的任务 {name!r} 缺少 target 或 goal")
+    expert = tuple(name for name, spec in goals.items() if spec["goal"] == "lift")
+    return SceneProfile(True, tuple(goals), default, expert)
+
+
+def scene_variants(scene: Path, mode: str) -> list[dict[str, Any]]:
+    """Validate all output directory names before launching the first episode."""
+    if mode not in ("all", "train", "holdout"):
+        raise ValueError("variants 必须是 none/all/train/holdout")
+    try:
+        spec = json.loads((scene / "variants.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"无法读取 {scene / 'variants.json'}，{exc}") from exc
+    if not isinstance(spec, dict):
+        raise ValueError("variants.json 顶层需要 train 或 holdout 分组")
+    names = set()
+    entries = []
+    for split in ("train", "holdout"):
+        items = spec.get(split, [])
+        if not isinstance(items, list):
+            raise ValueError(f"variants.json 的 {split} 必须是数组")
+        for item in items:
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not re.fullmatch(r"[\w-][\w.-]{0,79}", name) or name.endswith("."):
+                raise ValueError(f"无效的场景变体名称 {name!r}")
+            if name.casefold() in names:
+                raise ValueError(f"场景变体名称重复 {name!r}")
+            names.add(name.casefold())
+            if not isinstance(item.get("randomize", {}), dict):
+                raise ValueError(f"{name} 的 randomize 必须是对象")
+            if mode in ("all", split):
+                entries.append({**item, "split": split})
+    if not entries:
+        raise ValueError(f"variants.json 中没有 {mode} 变体")
+    return entries
 
 
 def ordered_tabletop_cameras(names: list[str]) -> dict[str, str]:
@@ -97,8 +184,9 @@ def sim_scene_kwargs(
 
 def sim_env_kwargs(sim_env: str | None, instruction: str | None = None) -> dict[str, Any]:
     """Use tabletop defaults only for the SO-101 scene; keep other EnvHubs generic."""
-    if "so101-tabletop-mujoco" in resolve_env_path(sim_env):
-        return sim_scene_kwargs(instruction=instruction)
+    profile = scene_profile(resolve_env_path(sim_env))
+    if profile.tabletop:
+        return sim_scene_kwargs(instruction=instruction or profile.default_task)
     return {"instruction": instruction} if instruction else {}
 
 

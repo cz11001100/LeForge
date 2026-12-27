@@ -147,5 +147,9 @@
             xyaxes="0 0.9842 -0.1769 -0.9961 0.0156 0.0867" fovy="44"/>
     <camera name="front" pos="0.533 -0.4555 0.20"
             quat="0.9001 0.3925 0.0756 0.1733" fovy="60"/>
+    <!-- Opt-in lift view, at the calibrated front position. Aim across the
+         center workspace, 10 degrees down. Existing front calibration stays intact. -->
+    <camera name="front_lift" pos="0.44524750 -0.40494856 0.29509508"
+            xyaxes="0.971767 0.235943 0 -0.040971 0.168746 0.984808" fovy="80"/>
   </worldbody>
 </mujoco>
