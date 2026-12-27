@@ -8,6 +8,8 @@ import Logo from "@/components/Logo";
 interface VisualizerPanelProps {
   onGoBack: () => void;
   className?: string;
+  /** Page heading; REAL uses 遥操作 Teleoperation, SIM uses 仿真 Simulation. */
+  title?: string;
   /** Optional content rendered as a column beside the 3D viewer (e.g. a camera panel). */
   rightSlot?: React.ReactNode;
   /** Optional controls rendered on the right side of the header row. */
@@ -17,6 +19,7 @@ interface VisualizerPanelProps {
 const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
   onGoBack,
   className,
+  title = "遥操作 Teleoperation",
   rightSlot,
   headerExtra,
 }) => {
@@ -39,7 +42,7 @@ const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
           </Button>
           <Logo iconOnly={true} />
           <div className="w-px h-6 bg-sky-200" />
-          <h2 className="text-xl font-medium text-slate-800">遥操作 Teleoperation</h2>
+          <h2 className="text-xl font-medium text-slate-800">{title}</h2>
           {headerExtra && <div className="ml-auto flex items-center gap-2">{headerExtra}</div>}
         </div>
         <div className="flex-1 bg-sky-50 rounded border border-sky-200 min-h-[50vh] lg:min-h-0">

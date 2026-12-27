@@ -79,6 +79,8 @@ interface Props {
   // different job. When present, the Checkpoint dropdown switches the active job
   // instead of listing one job's internal steps.
   variants?: ModelVariant[];
+  // SIM board opens straight on the simulator; REAL defaults to hardware.
+  defaultBackend?: "hardware" | "sim";
 }
 
 const DEFAULT_FPS = 30;
@@ -119,6 +121,7 @@ const InferenceModal: React.FC<Props> = ({
   jobId,
   initialStep,
   variants,
+  defaultBackend = "hardware",
 }) => {
   const { baseUrl, fetchWithHeaders } = useApi();
   const { toast } = useToast();
@@ -205,6 +208,11 @@ const InferenceModal: React.FC<Props> = ({
     setActiveJobId(jobId);
     setSelectedStep(initialStep);
   }, [jobId, initialStep]);
+
+  // SIM board opens straight on the simulator; re-seed on each opening.
+  useEffect(() => {
+    if (open) setBackend(defaultBackend);
+  }, [open, defaultBackend]);
 
   // Existing capture datasets, fetched once per modal opening that shows them.
   useEffect(() => {

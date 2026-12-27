@@ -43,6 +43,19 @@ from .datasets import analyze_dataset
 
 # Import our custom calibration functionality
 from .calibrate import CalibrationRequest, calibration_manager
+from .gravity_comp import (
+    GravitySolveRequest,
+    handle_gravity_joints,
+    handle_gravity_solve,
+)
+from .gravity_live import (
+    GravityLiveGainRequest,
+    GravityLiveStartRequest,
+    handle_gravity_live_gain,
+    handle_gravity_live_start,
+    handle_gravity_live_status,
+    handle_gravity_live_stop,
+)
 from .jobs import (
     JobAlreadyRunningError,
     JobNotFoundError,
@@ -420,6 +433,38 @@ def get_configs():
     follower_configs = [os.path.basename(f) for f in glob.glob(os.path.join(FOLLOWER_CONFIG_PATH, "*.json"))]
 
     return {"leader_configs": leader_configs, "follower_configs": follower_configs}
+
+
+@app.get("/gravity-comp/joints")
+def gravity_comp_joints():
+    """SO-101 主臂弹簧重力补偿：可求解的承重关节与默认工作区间"""
+    return handle_gravity_joints()
+
+
+@app.post("/gravity-comp/solve")
+def gravity_comp_solve(request: GravitySolveRequest):
+    """求解拉簧挂点/刚度/原长，返回重力矩、弹簧力矩与残余力矩曲线"""
+    return handle_gravity_solve(request)
+
+
+@app.get("/gravity-live/status")
+def gravity_live_status():
+    return handle_gravity_live_status()
+
+
+@app.post("/gravity-live/start")
+def gravity_live_start(request: GravityLiveStartRequest):
+    return handle_gravity_live_start(request)
+
+
+@app.post("/gravity-live/stop")
+def gravity_live_stop():
+    return handle_gravity_live_stop()
+
+
+@app.post("/gravity-live/gain")
+def gravity_live_gain(request: GravityLiveGainRequest):
+    return handle_gravity_live_gain(request)
 
 
 @app.post("/move-arm")

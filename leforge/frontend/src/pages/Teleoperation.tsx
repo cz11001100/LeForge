@@ -16,7 +16,8 @@ import { useApi } from "@/contexts/ApiContext";
 import { getTeleopMode, setTeleopMode, TELEOP_MODE_LABELS } from "@/lib/teleopMode";
 import type { TeleopMode } from "@/lib/teleopMode";
 
-const TeleoperationPage = () => {
+const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) => {
+  const isSimBoard = board === "sim";
   const navigate = useNavigate();
   const { toast } = useToast();
   const { baseUrl, fetchWithHeaders } = useApi();
@@ -59,14 +60,16 @@ const TeleoperationPage = () => {
       const data = await res.json();
       if (data?.success) {
         toast({
-          title: "Teleoperation stopped",
-          description: "The arm was disconnected cleanly.",
+          title: isSimBoard ? "Simulation stopped" : "Teleoperation stopped",
+          description: isSimBoard
+            ? "The simulator session was stopped."
+            : "The arm was disconnected cleanly.",
         });
       }
     } catch {
       /* best-effort */
     }
-  }, [baseUrl, fetchWithHeaders, toast]);
+  }, [baseUrl, fetchWithHeaders, toast, isSimBoard]);
 
   // Cover every exit path so a session can't keep running and block the next
   // start with "already active":
@@ -80,7 +83,7 @@ const TeleoperationPage = () => {
   useEffect(() => {
     const handlePageHide = () => {
       try {
-        sessionStorage.setItem("leforge:teleop-stopped", "1");
+        sessionStorage.setItem("leforge:teleop-stopped", isSimBoard ? "sim" : "1");
       } catch {
         /* sessionStorage may be unavailable; the stop below still runs */
       }
@@ -95,7 +98,7 @@ const TeleoperationPage = () => {
       window.removeEventListener("pagehide", handlePageHide);
       stopTeleoperation();
     };
-  }, [baseUrl, stopTeleoperation]);
+  }, [baseUrl, stopTeleoperation, isSimBoard]);
 
   // The mode is global: persist it, then let the backend restart the running
   // session so teleoperation and recording stay on the same input device.
@@ -217,6 +220,7 @@ const TeleoperationPage = () => {
         <VisualizerPanel
           onGoBack={handleGoBack}
           className="lg:w-full"
+          title={isSimBoard ? "仿真 Simulation" : "遥操作 Teleoperation"}
           rightSlot={<TeleopCameraPanel backend={backend} cameras={simCameras} />}
           headerExtra={
             <>

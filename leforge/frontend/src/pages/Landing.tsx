@@ -6,6 +6,7 @@ import { useToast } from "@/hooks/use-toast";
 import LandingTopBar from "@/components/landing/LandingTopBar";
 import Footer from "@/components/Footer";
 import RobotConfigManager from "@/components/landing/RobotConfigManager";
+import SimRobotTile from "@/components/landing/SimRobotTile";
 import RecordingModal from "@/components/landing/RecordingModal";
 import DatasetPicker from "@/components/landing/DatasetPicker";
 import ResumeDatasetPicker from "@/components/landing/ResumeDatasetPicker";
@@ -34,6 +35,15 @@ import {
 } from "@/components/ui/command";
 import { isHostedSpace } from "@/lib/isHostedSpace";
 import { getTeleopMode } from "@/lib/teleopMode";
+import { startSimTeleoperation } from "@/lib/teleopStart";
+import {
+  WorldMode,
+  SimRobotModel,
+  getWorldMode,
+  saveWorldMode,
+  getSimRobotModel,
+  saveSimRobotModel,
+} from "@/lib/worldMode";
 import { useApi } from "@/contexts/ApiContext";
 import { listJobs, JobRecord } from "@/lib/jobsApi";
 import { groupImportedByRun, modelStepOf, variantsOf, ModelGroup } from "@/lib/modelGroups";
@@ -116,7 +126,6 @@ const Landing = () => {
   }, [refreshImportedModels]);
   useJobsChangedSignal(refreshImportedModels);
 
-  const releaseStreamsRef = useRef<(() => void) | null>(null);
   // Hub pull polling must not outlive this page: the progress endpoint is a
   // global singleton, and a late callback would toast on unrelated pages.
   const hubPullTimers = useRef<Set<number>>(new Set());
@@ -124,6 +133,24 @@ const Landing = () => {
 
   const navigate = useNavigate();
   const { toast } = useToast();
+
+  const handleSimTeleop = useCallback(
+    () => startSimTeleoperation({ baseUrl, fetchWithHeaders, navigate, toast }, selectedRecord),
+    [baseUrl, fetchWithHeaders, navigate, toast, selectedRecord],
+  );
+
+  const [worldMode, setWorldMode] = useState<WorldMode>(() => getWorldMode());
+  const [simModel, setSimModel] = useState<SimRobotModel>(() => getSimRobotModel());
+  const handleWorldModeChange = useCallback((mode: WorldMode) => {
+    setWorldMode(mode);
+    saveWorldMode(mode);
+  }, []);
+  const handleSimModelChange = useCallback((model: SimRobotModel) => {
+    setSimModel(model);
+    saveSimRobotModel(model);
+  }, []);
+  // The SIM board always records from the simulator; REAL keeps the selector.
+  const effectiveRecordingBackend = worldMode === "sim" ? "sim" : recordingBackend;
 
   // Handle resume navigation from the Upload page: when arriving with
   // { resumeDataset: "user/name" }, pre-fill the modal for continuing that
@@ -148,29 +175,12 @@ const Landing = () => {
     }
   }, [location.state, datasetsLoading]);
 
-  // Clear camera state and release streams when returning to landing page
-  useEffect(() => {
-    if (cameras.length > 0) {
-      console.log(
-        "🧹 Landing page: Cleaning up camera state from previous session",
-      );
-      if (releaseStreamsRef.current) {
-        releaseStreamsRef.current();
-      }
-      setCameras([]);
-    }
-  }, []);
-
   useEffect(() => {
     landingMounted.current = true;
     return () => {
       landingMounted.current = false;
       hubPullTimers.current.forEach((timer) => window.clearInterval(timer));
       hubPullTimers.current.clear();
-      if (releaseStreamsRef.current) {
-        console.log("🧹 Landing page: Cleaning up camera streams on unmount");
-        releaseStreamsRef.current();
-      }
     };
   }, []);
 
@@ -181,10 +191,6 @@ const Landing = () => {
 
   const handleRecordingModalClose = (open: boolean) => {
     setShowRecordingModal(open);
-    if (!open && releaseStreamsRef.current) {
-      console.log("🧹 Modal closed: Releasing camera streams");
-      releaseStreamsRef.current();
-    }
   };
 
   const handleTrainingClick = () => navigate("/training");
@@ -306,7 +312,8 @@ const Landing = () => {
   const handleStartRecording = async () => {
     const teleopMode = getTeleopMode();
     const robot = selectedRecord;
-    if (recordingBackend === "hardware" && !robot) {
+    const backend = effectiveRecordingBackend;
+    if (backend === "hardware" && !robot) {
       toast({
         title: "No robot selected",
         description: "Select or create a robot on the Landing page first.",
@@ -314,7 +321,7 @@ const Landing = () => {
       });
       return;
     }
-    if (recordingBackend === "hardware" && robot && !robot.is_clean) {
+    if (backend === "hardware" && robot && !robot.is_clean) {
       toast({
         title: "Robot not ready",
         description: `${robot.name} is missing a calibration. Configure it before recording.`,
@@ -322,7 +329,7 @@ const Landing = () => {
       });
       return;
     }
-    if (recordingBackend === "sim" && teleopMode === "leader" && (!robot?.leader_port || !robot?.leader_config)) {
+    if (backend === "sim" && teleopMode === "leader" && (!robot?.leader_port || !robot?.leader_config)) {
       toast({
         title: "Leader not configured",
         description: "Leader recording of the simulator needs a configured leader arm.",
@@ -346,22 +353,6 @@ const Landing = () => {
       : (auth.status === "authenticated"
           ? `${auth.username}/${datasetName}`
           : datasetName);
-
-    if (recordingBackend === "hardware" && cameras.length > 0 && releaseStreamsRef.current) {
-      console.log("🔓 Releasing camera streams before starting recording...");
-      toast({
-        title: "Preparing Camera Resources",
-        description: `Releasing ${cameras.length} camera stream(s) for recording...`,
-      });
-      releaseStreamsRef.current();
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      console.log("✅ Camera streams released, proceeding with recording...");
-      toast({
-        title: "Camera Resources Ready",
-        description:
-          "Camera streams released successfully. Starting recording...",
-      });
-    }
 
     const cameraDict = cameras.reduce(
       (acc, cam) => {
@@ -397,12 +388,12 @@ const Landing = () => {
     );
 
     const recordingConfig = {
-      backend: recordingBackend,
-      sim_task: recordingBackend === "sim" ? recordingSimTarget : "",
+      backend,
+      sim_task: backend === "sim" ? recordingSimTarget : "",
       leader_port: robot?.leader_port ?? "",
-      follower_port: recordingBackend === "sim" ? "" : robot?.follower_port ?? "",
+      follower_port: backend === "sim" ? "" : robot?.follower_port ?? "",
       leader_config: robot?.leader_config ?? "",
-      follower_config: recordingBackend === "sim" ? "" : robot?.follower_config ?? "",
+      follower_config: backend === "sim" ? "" : robot?.follower_config ?? "",
       dataset_repo_id: datasetRepoId,
       single_task: singleTask,
       num_episodes: numEpisodes,
@@ -413,8 +404,8 @@ const Landing = () => {
       push_to_hub: false,
       resume: resume,
       streaming_encoding: streamingEncoding,
-      cameras: recordingBackend === "sim" ? {} : cameraDict,
-      ema_alpha: recordingBackend === "sim" ? null : emaEnabled ? emaAlpha : null,
+      cameras: backend === "sim" ? {} : cameraDict,
+      ema_alpha: backend === "sim" ? null : emaEnabled ? emaAlpha : null,
       teleop_mode: teleopMode,
     };
 
@@ -427,24 +418,32 @@ const Landing = () => {
       className="leforge-page min-h-screen text-slate-900 flex flex-col"
       style={{ ["--leforge-topbar-h" as string]: "48px" }}
     >
-      <LandingTopBar />
+      <LandingTopBar mode={worldMode} onModeChange={handleWorldModeChange} />
 
       <div
         className="lg:sticky z-20 bg-sky-100/65 backdrop-blur-xl supports-[backdrop-filter]:bg-sky-100/45 border-b border-sky-200/60"
         style={{ top: "var(--leforge-topbar-h)" }}
       >
         <div className="forge-rise mx-auto max-w-[1680px] px-4 py-4 grid gap-3 grid-cols-1 md:grid-cols-2 lg:grid-cols-3 min-[1800px]:grid-cols-6">
-          <RobotConfigManager
-            selectedName={selectedName}
-            selectedRecord={selectedRecord}
-            availableNames={availableNames}
-            isLoading={isLoadingRobots}
-            selectRobot={selectRobot}
-            createRobot={createRobot}
-            deleteRobot={deleteRobot}
-            emaEnabled={emaEnabled}
-            emaAlpha={emaAlpha}
-          />
+          {worldMode === "sim" ? (
+            <SimRobotTile
+              model={simModel}
+              onModelChange={handleSimModelChange}
+              onTeleop={() => void handleSimTeleop()}
+            />
+          ) : (
+            <RobotConfigManager
+              selectedName={selectedName}
+              selectedRecord={selectedRecord}
+              availableNames={availableNames}
+              isLoading={isLoadingRobots}
+              selectRobot={selectRobot}
+              createRobot={createRobot}
+              deleteRobot={deleteRobot}
+              emaEnabled={emaEnabled}
+              emaAlpha={emaAlpha}
+            />
+          )}
           <div className="forge-tile flex flex-col gap-2">
             <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center gap-2 min-[1800px]:text-[15px]">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-purple-100">
@@ -683,20 +682,18 @@ const Landing = () => {
         setResetTimeS={setResetTimeS}
         streamingEncoding={streamingEncoding}
         setStreamingEncoding={setStreamingEncoding}
-        backend={recordingBackend}
+        backend={effectiveRecordingBackend}
         setBackend={setRecordingBackend}
+        backendLocked={worldMode === "sim"}
         simTarget={recordingSimTarget}
         setSimTarget={setRecordingSimTarget}
         resume={resume}
         setResume={setResume}
-        cameras={cameras}
-        setCameras={setCameras}
         emaEnabled={emaEnabled}
         setEmaEnabled={setEmaEnabled}
         emaAlpha={emaAlpha}
         setEmaAlpha={setEmaAlpha}
         onStart={handleStartRecording}
-        releaseStreamsRef={releaseStreamsRef}
       />
 
       {deployJob ? (
@@ -707,6 +704,7 @@ const Landing = () => {
           jobId={deployJob.id}
           initialStep={deployStep}
           variants={deployGroup ? variantsOf(deployGroup) : undefined}
+          defaultBackend={worldMode === "sim" ? "sim" : "hardware"}
         />
       ) : null}
     </div>

@@ -11,6 +11,7 @@ import Recording from "@/pages/Recording";
 import Training from "@/pages/Training";
 import Inference from "@/pages/Inference";
 import Upload from "@/pages/Upload";
+import GravityComp from "@/pages/GravityComp";
 
 import NotFound from "@/pages/NotFound";
 import SingleTabGuard from "@/components/SingleTabGuard";
@@ -38,14 +39,18 @@ function App() {
                       <TeleopStopNotice />
                       <UpdateNotice />
                       <Routes>
+                        {/* REAL board */}
                         <Route path="/" element={<Landing />} />
-                        <Route path="/teleoperation" element={<Teleoperation />} />
+                        <Route path="/teleoperation" element={<Teleoperation mode="real" />} />
                         <Route path="/recording" element={<Recording />} />
                         <Route path="/upload" element={<Upload />} />
                         <Route path="/training" element={<Training />} />
                         <Route path="/training/:jobId" element={<Training />} />
                         <Route path="/inference" element={<Inference />} />
                         <Route path="/calibration" element={<Calibration />} />
+                        <Route path="/gravity-comp" element={<GravityComp />} />
+                        {/* SIM board */}
+                        <Route path="/simulation" element={<Teleoperation mode="sim" />} />
                         <Route path="*" element={<NotFound />} />
                       </Routes>
                     </SingleTabGuard>

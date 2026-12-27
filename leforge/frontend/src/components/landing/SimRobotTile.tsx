@@ -1,0 +1,60 @@
+import React from "react";
+import { Bot } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { SIM_ROBOT_MODELS, SimRobotModel } from "@/lib/worldMode";
+
+interface SimRobotTileProps {
+  model: SimRobotModel;
+  onModelChange: (model: SimRobotModel) => void;
+  onTeleop: () => void;
+}
+
+/** SIM-board Robot tile: pick the simulated arm model, no calibration/ports. */
+const SimRobotTile: React.FC<SimRobotTileProps> = ({ model, onModelChange, onTeleop }) => {
+  return (
+    <div className="forge-tile flex flex-col gap-2 relative">
+      <div className="flex items-center gap-1.5 h-10">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100">
+          <Bot className="h-4 w-4 text-slate-700" />
+        </span>
+        <h3 className="font-semibold text-lg tracking-tight text-left whitespace-nowrap min-[1800px]:text-[15px]">机器人 Robot</h3>
+      </div>
+
+      <div className="flex items-stretch gap-2">
+        <div className="min-w-0 flex-1">
+          <Select
+            value={model}
+            onValueChange={(value) => onModelChange(value as SimRobotModel)}
+          >
+            <SelectTrigger className="bg-sky-50 border-sky-300 px-2 text-xs text-slate-900 hover:bg-sky-200">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
+              {SIM_ROBOT_MODELS.map((m) => (
+                <SelectItem key={m} value={m}>
+                  {m}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <Button
+          onClick={onTeleop}
+          className="shrink-0 bg-yellow-500 hover:bg-yellow-600 text-[#1b1405]"
+        >
+          Teleoperation
+        </Button>
+      </div>
+    </div>
+  );
+};
+
+export default SimRobotTile;

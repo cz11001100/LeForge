@@ -25,9 +25,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import CameraConfiguration, {
-  CameraConfig,
-} from "@/components/recording/CameraConfiguration";
 import { useHfAuth } from "@/contexts/HfAuthContext";
 import { RobotRecord } from "@/hooks/useRobots";
 import { getTeleopMode, TELEOP_MODE_LABELS } from "@/lib/teleopMode";
@@ -50,18 +47,17 @@ interface RecordingModalProps {
   setStreamingEncoding: (value: boolean) => void;
   backend: "hardware" | "sim";
   setBackend: (value: "hardware" | "sim") => void;
+  // SIM board: the recording backend is fixed to the simulator.
+  backendLocked?: boolean;
   simTarget: "grasp the red ball" | "grasp the blue ball";
   setSimTarget: (value: "grasp the red ball" | "grasp the blue ball") => void;
   resume: boolean;
   setResume: (value: boolean) => void;
-  cameras: CameraConfig[];
-  setCameras: (cameras: CameraConfig[]) => void;
   emaEnabled: boolean;
   setEmaEnabled: (value: boolean) => void;
   emaAlpha: number;
   setEmaAlpha: (value: number) => void;
   onStart: () => void;
-  releaseStreamsRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 const RecordingModal: React.FC<RecordingModalProps> = ({
@@ -82,18 +78,16 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
   setStreamingEncoding,
   backend,
   setBackend,
+  backendLocked = false,
   simTarget,
   setSimTarget,
   resume,
   setResume,
-  cameras,
-  setCameras,
   emaEnabled,
   setEmaEnabled,
   emaAlpha,
   setEmaAlpha,
   onStart,
-  releaseStreamsRef,
 }) => {
   const { auth } = useHfAuth();
 
@@ -141,6 +135,7 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
               <h3 className="text-lg font-semibold text-slate-900 border-b border-sky-300 pb-2">
                 机器人配置 Robot Configuration
               </h3>
+              {!backendLocked && (
               <div className="space-y-2">
                 <Label className="text-sm font-medium text-slate-700">Robot backend</Label>
                 <Select value={backend} onValueChange={(value) => setBackend(value as "hardware" | "sim")}>
@@ -153,6 +148,7 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                   </SelectContent>
                 </Select>
               </div>
+              )}
               {backend === "sim" ? (
                 <>
                 <div className="flex items-center gap-2 text-sm">
@@ -318,32 +314,6 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
             </div>
 
             <div className="space-y-5">
-            <div className="space-y-3">
-              {backend === "sim" ? (
-                <div className="rounded-lg border border-sky-300 bg-sky-50 p-4 text-sm text-slate-700">
-                  <div className="mb-2 flex items-center gap-2 font-medium text-slate-900">
-                    <FlaskConical className="h-4 w-4" />
-                    Simulation cameras
-                  </div>
-                  <p>SimRobot records the scene's <strong>up</strong>, <strong>side</strong>, and <strong>wrist</strong> cameras at 640×480.</p>
-                  <p className="mt-1 text-xs text-slate-600">Camera placement and lens parameters come from the simulation layout.</p>
-                </div>
-              ) : (
-                <>
-                  <CameraConfiguration
-                    cameras={cameras}
-                    onCamerasChange={setCameras}
-                    releaseStreamsRef={releaseStreamsRef}
-                    readOnly
-                  />
-                  <p className="text-xs text-slate-600">
-                    These are the cameras set up for this robot. To add or change a
-                    camera, configure it on the Calibration page.
-                  </p>
-                </>
-              )}
-            </div>
-
             <Collapsible className="space-y-4 group">
               <CollapsibleTrigger className="flex items-center justify-between w-full text-lg font-semibold text-slate-900 border-b border-sky-300 pb-2">
                 <span>Advanced Parameters</span>

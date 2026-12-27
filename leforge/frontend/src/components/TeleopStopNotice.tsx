@@ -15,17 +15,20 @@ const TeleopStopNotice = () => {
   const { toast } = useToast();
 
   useEffect(() => {
-    let stopped = false;
+    let stopped: string | null = null;
     try {
-      stopped = sessionStorage.getItem(FLAG) === "1";
+      stopped = sessionStorage.getItem(FLAG);
       if (stopped) sessionStorage.removeItem(FLAG);
     } catch {
       /* sessionStorage unavailable — nothing to show */
     }
     if (stopped) {
+      const wasSim = stopped === "sim";
       toast({
-        title: "Teleoperation stopped",
-        description: "The arm was disconnected cleanly when you left the page.",
+        title: wasSim ? "Simulation stopped" : "Teleoperation stopped",
+        description: wasSim
+          ? "The simulator session was stopped when you left the page."
+          : "The arm was disconnected cleanly when you left the page.",
       });
     }
   }, [toast]);

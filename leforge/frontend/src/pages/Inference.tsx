@@ -30,6 +30,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import Logo from "@/components/Logo";
+import TeleopStage from "@/components/control/TeleopStage";
 import { useApi } from "@/contexts/ApiContext";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -723,63 +724,52 @@ const Inference: React.FC = () => {
             )}
           </div>
 
-          {/* Cameras are the point of this page, so they take every pixel the
-              chrome leaves. Sessions are launched from the Deploy card. */}
-          {cameraFeeds.length > 0 && camerasOn ? (
-            <div
-              className="flex-1 min-h-0 grid content-center gap-3"
-              style={{
-                gridTemplateColumns: `repeat(${Math.min(cameraFeeds.length, 3)}, minmax(0, 1fr))`,
-              }}
-            >
-              {cameraFeeds.map((feed) => {
-                const isBonCam = bonCamPresent && feed.key === bon.camera;
-                const box = isBonCam ? (bon.target_box ?? null) : null;
-                return (
-                  <div key={feed.key} className="relative">
-                    <CameraPreview
-                      name={feed.name}
-                      pending={isSettingUp}
-                      src={`${baseUrl}/inference-camera-feed/${encodeURIComponent(feed.name)}`}
-                    />
-                    {isBonCam && box && !drawingBox && (
-                      <div
-                        className="absolute border-2 border-green-400/80 pointer-events-none"
-                        style={boxStyle(box)}
-                      >
-                        <span className="absolute -top-5 left-0 text-[10px] text-green-300 bg-black/60 px-1 rounded">
-                          目标框
-                        </span>
-                      </div>
-                    )}
-                    {isBonCam && drawingBox && (
-                      <div
-                        className="absolute inset-0 cursor-crosshair touch-none"
-                        onPointerDown={onDrawDown}
-                        onPointerMove={onDrawMove}
-                        onPointerUp={onDrawUp}
-                      >
-                        {tempBox && (
+          {/* Teleoperation stage: live 3D robot view, with the session's camera
+              feeds in the side panel. Sessions are launched from the Deploy card. */}
+          <TeleopStage
+            cameras={
+              cameraFeeds.length > 0 && camerasOn
+                ? cameraFeeds.map((feed) => {
+                    const isBonCam = bonCamPresent && feed.key === bon.camera;
+                    const box = isBonCam ? (bon.target_box ?? null) : null;
+                    return (
+                      <div key={feed.key} className="relative">
+                        <CameraPreview
+                          name={feed.name}
+                          pending={isSettingUp}
+                          src={`${baseUrl}/inference-camera-feed/${encodeURIComponent(feed.name)}`}
+                        />
+                        {isBonCam && box && !drawingBox && (
                           <div
-                            className="absolute border-2 border-amber-400 pointer-events-none"
-                            style={boxStyle(tempBox)}
-                          />
+                            className="absolute border-2 border-green-400/80 pointer-events-none"
+                            style={boxStyle(box)}
+                          >
+                            <span className="absolute -top-5 left-0 text-[10px] text-green-300 bg-black/60 px-1 rounded">
+                              目标框
+                            </span>
+                          </div>
+                        )}
+                        {isBonCam && drawingBox && (
+                          <div
+                            className="absolute inset-0 cursor-crosshair touch-none"
+                            onPointerDown={onDrawDown}
+                            onPointerMove={onDrawMove}
+                            onPointerUp={onDrawUp}
+                          >
+                            {tempBox && (
+                              <div
+                                className="absolute border-2 border-amber-400 pointer-events-none"
+                                style={boxStyle(tempBox)}
+                              />
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="flex-1 min-h-0 flex items-center justify-center text-sm text-slate-600">
-              {!status.inference_active
-                ? "没有进行中的推理"
-                : camerasOn
-                  ? "等待摄像头画面…"
-                  : "摄像头预览已关闭"}
-            </div>
-          )}
+                    );
+                  })
+                : undefined
+            }
+          />
 
           <div className="w-full bg-sky-50 rounded-full h-1 my-3 flex-shrink-0">
             <div

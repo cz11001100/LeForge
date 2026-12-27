@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Bot, FlaskConical, Settings, Trash2 } from "lucide-react";
+import { Bot, Scale, Settings, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -26,7 +26,7 @@ interface RobotTileProps {
   onCreateNew: (name: string) => Promise<boolean>;
   onConfigure: (name: string) => void;
   onTeleop: (robot: RobotRecord) => void;
-  onSimTeleop: () => void;
+  onGravityComp: () => void;
   onDelete: (name: string) => void;
 }
 
@@ -39,7 +39,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
   onCreateNew,
   onConfigure,
   onTeleop,
-  onSimTeleop,
+  onGravityComp,
   onDelete,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -53,6 +53,20 @@ const RobotTile: React.FC<RobotTileProps> = ({
         </span>
         <h3 className="font-semibold text-lg tracking-tight text-left whitespace-nowrap min-[1800px]:text-[15px]">机器人 Robot</h3>
         <div className="ml-auto flex items-center gap-1 min-w-0">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-7 w-7 text-slate-700 hover:text-slate-900"
+                onClick={onGravityComp}
+                aria-label="Gravity compensation"
+              >
+                <Scale className="w-4 h-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>重力补偿 Gravity comp</TooltipContent>
+          </Tooltip>
           {robot && (
             <div className="flex items-center gap-1 shrink-0">
               <Tooltip>
@@ -119,20 +133,6 @@ const RobotTile: React.FC<RobotTileProps> = ({
             )}
           </Tooltip>
         )}
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              onClick={onSimTeleop}
-              variant="outline"
-              className="shrink-0 border-sky-300 bg-sky-50 text-slate-800 hover:bg-sky-200"
-            >
-              <FlaskConical className="mr-1.5 h-4 w-4" />
-              Simulation
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>Use the same teleop controls with the SO-101 MuJoCo backend.</TooltipContent>
-        </Tooltip>
       </div>
 
       {robot && (

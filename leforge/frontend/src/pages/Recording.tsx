@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
 import Logo from "@/components/Logo";
+import TeleopStage from "@/components/control/TeleopStage";
 import {
   ArrowLeft,
   MoreHorizontal,
@@ -108,7 +109,7 @@ const Recording = () => {
 
   // --- Camera preview layout -------------------------------------------------
   // Aspect ratio (width / height) of the configured cameras, used to size the
-  // preview windows without letterboxing. Falls back to 4:3 if unknown.
+  // preview tiles without letterboxing. Falls back to 4:3 if unknown.
   const cameraAspect = useMemo(() => {
     const cams = (recordingConfig as unknown as { cameras?: unknown })?.cameras;
     const list = Array.isArray(cams)
@@ -120,45 +121,6 @@ const Recording = () => {
     if (first?.width && first?.height) return first.width / first.height;
     return 4 / 3;
   }, [recordingConfig]);
-
-  // Measure the space left for the camera windows (via ResizeObserver, so it
-  // re-fits on any viewport change) to size them as large as possible while
-  // keeping the whole page within one screen (no scroll).
-  const [cameraArea, setCameraArea] = useState({ w: 0, h: 0 });
-  const cameraAreaObserver = useRef<ResizeObserver | null>(null);
-  const cameraAreaRef = useCallback((node: HTMLDivElement | null) => {
-    cameraAreaObserver.current?.disconnect();
-    cameraAreaObserver.current = null;
-    if (node) {
-      const ro = new ResizeObserver((entries) => {
-        const r = entries[0].contentRect;
-        setCameraArea({ w: r.width, h: r.height });
-      });
-      ro.observe(node);
-      cameraAreaObserver.current = ro;
-    }
-  }, []);
-
-  // Pick the column count and per-window pixel size that maximizes the video
-  // area within the measured space, given the camera count and aspect ratio.
-  const cameraCount = backendStatus?.cameras?.length ?? 0;
-  const cameraWindow = useMemo(() => {
-    const { w, h } = cameraArea;
-    if (!cameraCount || w <= 0 || h <= 0) return { width: 0, height: 0 };
-    const gap = 12; // matches the grid's gap-3
-    let best = { width: 0, height: 0, area: -1 };
-    for (let cols = 1; cols <= cameraCount; cols++) {
-      const rows = Math.ceil(cameraCount / cols);
-      const cellW = (w - gap * (cols - 1)) / cols;
-      const cellH = (h - gap * (rows - 1)) / rows;
-      if (cellW <= 0 || cellH <= 0) continue;
-      const width = Math.min(cellW, cellH * cameraAspect);
-      const height = width / cameraAspect;
-      const area = width * height;
-      if (area > best.area) best = { width, height, area };
-    }
-    return { width: Math.floor(best.width), height: Math.floor(best.height) };
-  }, [cameraArea, cameraCount, cameraAspect]);
 
   const toggleMute = useCallback(() => {
     setMutedState((prev) => {
@@ -644,34 +606,30 @@ const Recording = () => {
             </div>
           </div>
 
-          {/* Camera windows for the cameras configured for this session. Shown
-              from the preparing phase so the slots are laid out immediately;
-              each fills with its live feed once the robot is connected and
-              recording/resetting. This is the flexible region: it absorbs the
-              space left after the fixed chrome, and cameraWindow sizes each feed
-              as large as fits so the whole page stays within one screen. */}
-          {backendStatus.cameras &&
-            backendStatus.cameras.length > 0 &&
-            currentPhase !== "completed" && (
-              <div
-                ref={cameraAreaRef}
-                className="flex-1 min-h-0 flex flex-wrap gap-3 justify-center content-center overflow-hidden mb-3"
-              >
-                {backendStatus.cameras.map((name) => (
-                  <CameraFeed
-                    key={name}
-                    baseUrl={baseUrl}
-                    name={name}
-                    live={
-                      currentPhase === "recording" ||
-                      currentPhase === "resetting"
-                    }
-                    width={cameraWindow.width}
-                    height={cameraWindow.height}
-                  />
-                ))}
-              </div>
-            )}
+          {/* Teleoperation stage: live 3D robot view, with the session's camera
+              feeds in the side panel. Absorbs the space left after the fixed
+              chrome so the whole page stays within one screen. */}
+          <TeleopStage
+            className="mb-3"
+            cameras={
+              backendStatus.cameras &&
+              backendStatus.cameras.length > 0 &&
+              currentPhase !== "completed"
+                ? backendStatus.cameras.map((name) => (
+                    <CameraFeed
+                      key={name}
+                      baseUrl={baseUrl}
+                      name={name}
+                      live={
+                        currentPhase === "recording" ||
+                        currentPhase === "resetting"
+                      }
+                      aspect={cameraAspect}
+                    />
+                  ))
+                : undefined
+            }
+          />
 
           <div className="text-center mb-3 flex-shrink-0">
             <div className={`text-7xl font-mono font-bold leading-none ${phaseColor.timer}`}>
@@ -746,23 +704,22 @@ interface CameraFeedProps {
   // False during the preparing phase: show an empty slot until the camera is
   // connected and streaming. True once recording/resetting, when frames flow.
   live: boolean;
-  // Pixel size computed by the parent to fit the available space. The box is
-  // sized to the camera's aspect ratio, so the video fills it without letterbox.
-  width: number;
-  height: number;
+  // Width / height of the camera's frames, so the tile fits the side panel
+  // without letterboxing.
+  aspect: number;
 }
 
-// Renders one recording camera's window at an explicit size. During preparing it
-// shows an empty placeholder; once live it plays the backend MJPEG stream. The
-// browser renders a `multipart/x-mixed-replace` response natively in an <img>,
-// so we just point it at /camera-feed/{name}. If the stream errors before frames
-// flow (camera still warming up), retry with a cache-busting key after a delay.
+// Renders one recording camera's tile at the session camera's aspect ratio.
+// During preparing it shows an empty placeholder; once live it plays the backend
+// MJPEG stream. The browser renders a `multipart/x-mixed-replace` response
+// natively in an <img>, so we just point it at /camera-feed/{name}. If the
+// stream errors before frames flow (camera still warming up), retry with a
+// cache-busting key after a delay.
 const CameraFeed: React.FC<CameraFeedProps> = ({
   baseUrl,
   name,
   live,
-  width,
-  height,
+  aspect,
 }) => {
   const [reloadKey, setReloadKey] = useState(0);
   const [hasError, setHasError] = useState(false);
@@ -785,13 +742,10 @@ const CameraFeed: React.FC<CameraFeedProps> = ({
     }, 1500);
   }, []);
 
-  // 0 before the first measurement; skip rendering a zero-size box.
-  if (width <= 0 || height <= 0) return null;
-
   return (
     <div
-      style={{ width, height }}
-      className="relative bg-sky-100 rounded-lg border border-sky-300 overflow-hidden flex items-center justify-center"
+      style={{ aspectRatio: aspect }}
+      className="relative w-full shrink-0 bg-sky-100 rounded-lg border border-sky-300 overflow-hidden flex items-center justify-center"
     >
       {!live ? (
         <span className="text-slate-600 text-sm">Getting ready…</span>
