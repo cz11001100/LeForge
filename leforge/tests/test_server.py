@@ -38,6 +38,8 @@ REQUIRED_PATHS = {
     "/replay-status",
     "/replay-camera-feed/{cam_key}",
     "/joint-positions",
+    "/joint-control/info",
+    "/joint-control/targets",
     "/start-recording",
     "/stop-recording",
     "/recording-status",

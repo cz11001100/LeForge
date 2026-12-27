@@ -1,4 +1,11 @@
-import { getTeleopMode, setTeleopMode } from "@/lib/teleopMode";
+import {
+  getSimControlMode,
+  getTeleopMode,
+  saveSimControlMode,
+  setTeleopMode,
+  TELEOP_MODE_LABELS,
+  type SimControlMode,
+} from "@/lib/teleopMode";
 import type { RobotRecord } from "@/hooks/useRobots";
 
 export interface TeleopStartDeps {
@@ -55,27 +62,43 @@ export async function startTeleoperation(
   }
 }
 
+const storedLeaderValue = (key: string): string => {
+  try {
+    return localStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+};
+
 export async function startSimTeleoperation(
   deps: TeleopStartDeps,
   robot: RobotRecord | null,
 ): Promise<boolean> {
-  const requestedMode = getTeleopMode();
-  const leaderReady = !!robot?.leader_port && !!robot?.leader_config;
-  // Simulation never needs a follower. When no configured leader is available,
-  // fall back to direct joint keys instead of blocking the user on the landing page.
-  const simMode = requestedMode === "leader" && !leaderReady ? "keyboard_joint" : requestedMode;
-  if (simMode !== requestedMode) setTeleopMode(simMode);
+  const globalMode = getTeleopMode();
+  // The simulation page remembers the leader port/calibration it last used;
+  // a configured robot record fills in until that choice exists.
+  const leaderPort = storedLeaderValue("leforge.simLeaderPort") || robot?.leader_port || "";
+  const leaderConfig = storedLeaderValue("leforge.simLeaderConfig") || robot?.leader_config || "";
+  const leaderReady = !!leaderPort && !!leaderConfig;
+  let simMode: SimControlMode = getSimControlMode();
+  // A saved leader choice without a configured leader falls back to the slider
+  // panel instead of blocking the landing page.
+  if (simMode === "leader" && !leaderReady) simMode = "joint_sliders";
+  saveSimControlMode(simMode);
+  // Dataset recording reads the global input mode, which must stay one of the
+  // keyboard/leader modes; keep SIM recording usable when no leader is set up.
+  if (globalMode === "leader" && !leaderReady) setTeleopMode("keyboard_joint");
   return startTeleoperation(
     deps,
     {
       backend: "sim",
-      leader_port: simMode === "leader" ? robot?.leader_port ?? "" : "",
+      leader_port: simMode === "leader" ? leaderPort : "",
       follower_port: "",
-      leader_config: simMode === "leader" ? robot?.leader_config ?? "" : "",
+      leader_config: simMode === "leader" ? leaderConfig : "",
       follower_config: "",
       teleop_mode: simMode,
     },
-    simMode === "leader" ? "the SO-101 simulator with leader" : "the SO-101 simulator with keyboard",
+    `the SO-101 simulator (${TELEOP_MODE_LABELS[simMode]})`,
     { destination: "/simulation", title: "Simulation Started" },
   );
 }

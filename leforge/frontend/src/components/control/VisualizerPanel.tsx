@@ -26,12 +26,12 @@ const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
   return (
     <div
       className={cn(
-        "w-full p-2 sm:p-4 space-y-4 lg:space-y-0 lg:space-x-4 flex flex-col lg:flex-row",
+        "w-full p-2 sm:p-4 space-y-4 lg:space-y-0 lg:space-x-4 flex flex-col lg:flex-row min-h-0",
         className
       )}
     >
-      <div className="bg-sky-100 rounded-lg p-4 flex-1 flex flex-col">
-        <div className="flex items-center gap-4 mb-4">
+      <div className="bg-sky-100 rounded-lg p-4 flex-1 flex flex-col min-h-0">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-4 mb-4">
           <Button
             variant="ghost"
             size="icon"
@@ -50,7 +50,7 @@ const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
         </div>
       </div>
       {rightSlot && (
-        <div className="lg:w-96 flex flex-col">{rightSlot}</div>
+        <div className="lg:w-96 flex flex-col shrink-0 min-h-0">{rightSlot}</div>
       )}
     </div>
   );

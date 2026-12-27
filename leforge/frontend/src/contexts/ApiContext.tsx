@@ -28,7 +28,14 @@ const resolveInitialBaseUrl = (): string => {
     }
   }
 
-  return window.localStorage.getItem(STORAGE_KEY) || DEFAULT_LOCALHOST;
+  const stored = window.localStorage.getItem(STORAGE_KEY);
+  if (stored) return stored;
+
+  // Served by the backend itself: use the page's own origin so access from a
+  // phone or another LAN device does not fall back to the device's localhost.
+  if (window.location.port === "8000") return window.location.origin;
+  // Vite dev on :8080 talks to the backend on the same host's :8000.
+  return `${window.location.protocol}//${window.location.hostname}:8000`;
 };
 
 export const ApiProvider: React.FC<{ children: ReactNode }> = ({

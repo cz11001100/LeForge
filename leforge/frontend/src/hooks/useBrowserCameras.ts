@@ -23,6 +23,12 @@ export function useBrowserCameras() {
     setIsLoading(true);
     setPermissionDenied(false);
     try {
+      // Browsers hide navigator.mediaDevices on plain-HTTP LAN origins; the
+      // simulation page still works without browser camera enumeration.
+      if (typeof navigator === "undefined" || !navigator.mediaDevices) {
+        setCameras([]);
+        return [];
+      }
       let granted = false;
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ video: true });
@@ -58,9 +64,11 @@ export function useBrowserCameras() {
   }, []);
 
   useEffect(() => {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
+    const mediaDevices = navigator.mediaDevices;
     const handler = () => { enumerate(); };
-    navigator.mediaDevices.addEventListener("devicechange", handler);
-    return () => navigator.mediaDevices.removeEventListener("devicechange", handler);
+    mediaDevices.addEventListener("devicechange", handler);
+    return () => mediaDevices.removeEventListener("devicechange", handler);
   }, [enumerate]);
 
   return { cameras, isLoading, permissionDenied, enumerate };

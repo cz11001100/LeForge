@@ -7,6 +7,7 @@ import { useRobots } from "@/hooks/useRobots";
 import { useApi } from "@/contexts/ApiContext";
 import { useBrowserCameras } from "@/hooks/useBrowserCameras";
 import { useCameraStream } from "@/hooks/useCameraStream";
+import { cn } from "@/lib/utils";
 import CameraFeed, { StreamCameraFeed } from "./CameraFeed";
 
 /**
@@ -22,11 +23,14 @@ import CameraFeed, { StreamCameraFeed } from "./CameraFeed";
 interface TeleopCameraPanelProps {
   backend?: string;
   cameras?: string[];
+  /** Fill the right column; set false when stacked in a scrolling sidebar. */
+  fill?: boolean;
 }
 
 const TeleopCameraPanel: React.FC<TeleopCameraPanelProps> = ({
   backend = "hardware",
   cameras = [],
+  fill = true,
 }) => {
   const { baseUrl } = useApi();
   const simMode = backend === "sim";
@@ -169,7 +173,12 @@ const TeleopCameraPanel: React.FC<TeleopCameraPanelProps> = ({
   };
 
   return (
-    <div className="bg-sky-100 rounded-lg p-4 flex flex-col gap-4 h-full">
+    <div
+      className={cn(
+        "bg-sky-100 rounded-lg p-4 flex flex-col gap-4",
+        fill && "h-full",
+      )}
+    >
       <div className="flex items-center justify-between">
         <h2 className="text-xl font-medium text-slate-800">相机 Cameras</h2>
         <div className="flex items-center gap-2">

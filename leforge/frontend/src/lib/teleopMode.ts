@@ -1,20 +1,32 @@
 /**
- * Global teleop input mode.
+ * Teleop input modes.
  *
- * Both teleoperation and dataset recording read this setting. The teleoperation
- * page is where the user switches it; the choice survives reloads and is sent
- * with every start request so the two flows stay in sync.
+ * `TeleopMode` is the global input device shared by teleoperation and dataset
+ * recording. `joint_sliders` is a simulation-only mode: the simulation page's
+ * right-hand panel owns it and it is stored separately so recording never
+ * receives a mode its keyboard/leader inputs cannot drive.
  */
 export type TeleopMode = "leader" | "keyboard_joint" | "keyboard_ee" | "sim_expert";
+export type SimControlMode = TeleopMode | "joint_sliders";
 
 const STORAGE_KEY = "leforge.teleopMode";
+const SIM_STORAGE_KEY = "leforge.simControlMode";
 
-export const TELEOP_MODE_LABELS: Record<TeleopMode, string> = {
-  leader: "Leader arm",
-  keyboard_joint: "Keyboard (Joint)",
-  keyboard_ee: "Keyboard (EE)",
-  sim_expert: "Sim expert",
+export const TELEOP_MODE_LABELS: Record<SimControlMode, string> = {
+  joint_sliders: "Joint sliders 关节滑块",
+  leader: "Leader arm 主臂",
+  keyboard_joint: "Keyboard (Joint) 键盘关节",
+  keyboard_ee: "Keyboard (EE) 键盘末端",
+  sim_expert: "Sim expert 自动专家",
 };
+
+/** Modes the simulation page can run; `sim_expert` stays recording-only. */
+export const SIM_CONTROL_MODES: SimControlMode[] = [
+  "joint_sliders",
+  "leader",
+  "keyboard_joint",
+  "keyboard_ee",
+];
 
 export const getTeleopMode = (): TeleopMode => {
   try {
@@ -30,6 +42,25 @@ export const getTeleopMode = (): TeleopMode => {
 export const setTeleopMode = (mode: TeleopMode): void => {
   try {
     localStorage.setItem(STORAGE_KEY, mode);
+  } catch {
+    // Storage may be unavailable; the in-memory choice still applies to this page.
+  }
+};
+
+export const getSimControlMode = (): SimControlMode => {
+  try {
+    const stored = localStorage.getItem(SIM_STORAGE_KEY);
+    return SIM_CONTROL_MODES.includes(stored as SimControlMode)
+      ? (stored as SimControlMode)
+      : "joint_sliders";
+  } catch {
+    return "joint_sliders";
+  }
+};
+
+export const saveSimControlMode = (mode: SimControlMode): void => {
+  try {
+    localStorage.setItem(SIM_STORAGE_KEY, mode);
   } catch {
     // Storage may be unavailable; the in-memory choice still applies to this page.
   }

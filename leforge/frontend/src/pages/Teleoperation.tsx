@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import VisualizerPanel from "@/components/control/VisualizerPanel";
 import TeleopCameraPanel from "@/components/control/TeleopCameraPanel";
+import SimControlPanel, { LeaderParams } from "@/components/control/SimControlPanel";
 import {
   Select,
   SelectContent,
@@ -13,8 +14,15 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { useApi } from "@/contexts/ApiContext";
-import { getTeleopMode, setTeleopMode, TELEOP_MODE_LABELS } from "@/lib/teleopMode";
-import type { TeleopMode } from "@/lib/teleopMode";
+import {
+  getSimControlMode,
+  getTeleopMode,
+  saveSimControlMode,
+  setTeleopMode,
+  SIM_CONTROL_MODES,
+  TELEOP_MODE_LABELS,
+} from "@/lib/teleopMode";
+import type { SimControlMode, TeleopMode } from "@/lib/teleopMode";
 
 const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) => {
   const isSimBoard = board === "sim";
@@ -22,36 +30,49 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
   const { toast } = useToast();
   const { baseUrl, fetchWithHeaders } = useApi();
 
-  const [mode, setMode] = useState<TeleopMode>(() => getTeleopMode());
+  const [mode, setMode] = useState<SimControlMode>(() =>
+    isSimBoard ? getSimControlMode() : getTeleopMode(),
+  );
   const [switching, setSwitching] = useState(false);
-  const [backend, setBackend] = useState("hardware");
+  const [backend, setBackend] = useState(isSimBoard ? "sim" : "hardware");
   const [simCameras, setSimCameras] = useState<string[]>([]);
+  const [sessionActive, setSessionActive] = useState<boolean | null>(null);
+  const [camEpoch, setCamEpoch] = useState(0);
   const [resetting, setResetting] = useState(false);
   const [recoveringBalls, setRecoveringBalls] = useState(false);
+  const [followTelemetryTick, setFollowTelemetryTick] = useState(0);
+
+  const refreshStatus = useCallback(async (): Promise<void> => {
+    try {
+      const res = await fetchWithHeaders(`${baseUrl}/teleoperation-status`);
+      const data = await res.json();
+      const active = !!data?.teleoperation_active;
+      setSessionActive(active);
+      setBackend(isSimBoard ? "sim" : (data?.backend ?? "hardware"));
+      setSimCameras(Array.isArray(data?.cameras) ? data.cameras : []);
+      if (isSimBoard && active && typeof data?.teleop_mode === "string") {
+        const next = data.teleop_mode as SimControlMode;
+        if (SIM_CONTROL_MODES.includes(next)) {
+          setMode(next);
+          saveSimControlMode(next);
+        }
+      }
+    } catch {
+      /* The teleop page still works if status is temporarily unavailable. */
+      if (isSimBoard) setSessionActive(false);
+    }
+  }, [baseUrl, fetchWithHeaders, isSimBoard]);
 
   useEffect(() => {
-    let cancelled = false;
-    fetchWithHeaders(`${baseUrl}/teleoperation-status`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (cancelled) return;
-        setBackend(data?.backend ?? "hardware");
-        setSimCameras(Array.isArray(data?.cameras) ? data.cameras : []);
-      })
-      .catch(() => {
-        /* The teleop page still works if status is temporarily unavailable. */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [baseUrl, fetchWithHeaders]);
+    void refreshStatus();
+  }, [refreshStatus]);
 
   // Stop teleoperation exactly once, however the user leaves, so the back
   // button, an in-app link, and the unmount safety net can't double-stop or
   // double-toast.
   const stoppedRef = useRef(false);
-  const stopTeleoperation = useCallback(async () => {
-    if (stoppedRef.current) return;
+  const stopTeleoperation = useCallback(async (): Promise<boolean> => {
+    if (stoppedRef.current) return false;
     stoppedRef.current = true;
     try {
       const res = await fetchWithHeaders(`${baseUrl}/stop-teleoperation`, {
@@ -65,9 +86,17 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
             ? "The simulator session was stopped."
             : "The arm was disconnected cleanly.",
         });
+        if (isSimBoard) {
+          setSessionActive(false);
+          setCamEpoch((epoch) => epoch + 1);
+        }
+        return true;
       }
+      stoppedRef.current = false;
+      return false;
     } catch {
-      /* best-effort */
+      stoppedRef.current = false;
+      return false;
     }
   }, [baseUrl, fetchWithHeaders, toast, isSimBoard]);
 
@@ -108,7 +137,7 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
   const handleModeChange = useCallback(
     async (next: TeleopMode) => {
       if (next === mode || switching) return;
-      const previous = mode;
+      const previous = mode as TeleopMode;
       setTeleopMode(next);
       setMode(next);
       setSwitching(true);
@@ -152,6 +181,202 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
     [baseUrl, fetchWithHeaders, mode, switching, toast],
   );
 
+  const persistSimMode = useCallback((next: SimControlMode) => {
+    saveSimControlMode(next);
+    if (next !== "joint_sliders") setTeleopMode(next);
+  }, []);
+
+  const handleSimModeChange = useCallback(
+    async (next: SimControlMode): Promise<boolean> => {
+      if (switching) return false;
+      if (next === mode) return true;
+      // No running session: remember the mode and let Start bring it up.
+      if (sessionActive !== true) {
+        setMode(next);
+        persistSimMode(next);
+        return true;
+      }
+      setSwitching(true);
+      try {
+        const res = await fetchWithHeaders(`${baseUrl}/set-teleop-mode`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: next }),
+        });
+        const data = await res.json();
+        if (res.ok && data?.success) {
+          setMode(next);
+          persistSimMode(next);
+          setCamEpoch((epoch) => epoch + 1);
+          await refreshStatus();
+          toast({
+            title: "Simulation control mode",
+            description: data.restarted
+              ? `${TELEOP_MODE_LABELS[next]} is now active.`
+              : data.message,
+          });
+          return true;
+        }
+        toast({
+          title: "Could not switch simulation mode",
+          description: data?.message || "Failed to restart the simulation session.",
+          variant: "destructive",
+        });
+        await refreshStatus();
+        return false;
+      } catch {
+        toast({
+          title: "Connection error",
+          description: "Could not reach the backend to switch modes.",
+          variant: "destructive",
+        });
+        return false;
+      } finally {
+        setSwitching(false);
+      }
+    },
+    [baseUrl, fetchWithHeaders, mode, persistSimMode, refreshStatus, sessionActive, switching, toast],
+  );
+
+  const connectSimLeader = useCallback(
+    async (params: LeaderParams): Promise<boolean> => {
+      if (switching) return false;
+      if (!params.leader_port || !params.leader_config) return false;
+      setSwitching(true);
+      try {
+        const active = sessionActive === true;
+        const res = await fetchWithHeaders(
+          `${baseUrl}${active ? "/set-teleop-mode" : "/move-arm"}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(
+              active
+                ? {
+                    mode: "leader",
+                    leader_port: params.leader_port,
+                    leader_config: params.leader_config,
+                  }
+                : {
+                    backend: "sim",
+                    teleop_mode: "leader",
+                    leader_port: params.leader_port,
+                    leader_config: params.leader_config,
+                    follower_port: "",
+                    follower_config: "",
+                  },
+            ),
+          },
+        );
+        const data = await res.json();
+        if (res.ok && data?.success) {
+          stoppedRef.current = false;
+          setMode("leader");
+          persistSimMode("leader");
+          if (active) {
+            setCamEpoch((epoch) => epoch + 1);
+            await refreshStatus();
+          } else {
+            setSessionActive(true);
+            setBackend("sim");
+            setSimCameras(Array.isArray(data?.cameras) ? data.cameras : []);
+            setCamEpoch((epoch) => epoch + 1);
+          }
+          toast({
+            title: active ? "Leader arm connected" : "Simulation started with leader",
+            description: data?.message || `Leader arm on ${params.leader_port}.`,
+          });
+          return true;
+        }
+        toast({
+          title: "Could not connect the leader arm",
+          description: data?.message || "Failed to start leader teleoperation.",
+          variant: "destructive",
+        });
+        await refreshStatus();
+        return false;
+      } catch {
+        toast({
+          title: "Connection error",
+          description: "Could not reach the backend to connect the leader arm.",
+          variant: "destructive",
+        });
+        return false;
+      } finally {
+        setSwitching(false);
+      }
+    },
+    [baseUrl, fetchWithHeaders, persistSimMode, refreshStatus, sessionActive, switching, toast],
+  );
+
+  const startSimSession = useCallback(
+    async (nextMode: SimControlMode, leader?: LeaderParams): Promise<boolean> => {
+      if (switching) return false;
+      if (nextMode === "leader") {
+        if (!leader?.leader_port || !leader?.leader_config) {
+          toast({
+            title: "Leader not configured",
+            description: "Select the leader port and calibration first.",
+            variant: "destructive",
+          });
+          return false;
+        }
+        return connectSimLeader(leader);
+      }
+      setSwitching(true);
+      try {
+        const res = await fetchWithHeaders(`${baseUrl}/move-arm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            backend: "sim",
+            teleop_mode: nextMode,
+            leader_port: "",
+            follower_port: "",
+            leader_config: "",
+            follower_config: "",
+          }),
+        });
+        const data = await res.json();
+        if (res.ok && data?.success) {
+          stoppedRef.current = false;
+          setMode(nextMode);
+          persistSimMode(nextMode);
+          setSessionActive(true);
+          setBackend("sim");
+          setSimCameras(Array.isArray(data?.cameras) ? data.cameras : []);
+          setCamEpoch((epoch) => epoch + 1);
+          toast({
+            title: "Simulation started",
+            description: `${TELEOP_MODE_LABELS[nextMode]} is ready.`,
+          });
+          return true;
+        }
+        toast({
+          title: "Could not start the simulation",
+          description: data?.message || "Failed to start.",
+          variant: "destructive",
+        });
+        return false;
+      } catch {
+        toast({
+          title: "Connection error",
+          description: "Could not reach the backend to start the simulation.",
+          variant: "destructive",
+        });
+        return false;
+      } finally {
+        setSwitching(false);
+      }
+    },
+    [baseUrl, connectSimLeader, fetchWithHeaders, persistSimMode, switching, toast],
+  );
+
+  const handleStopSim = useCallback(async () => {
+    const stopped = await stopTeleoperation();
+    if (!stopped) await refreshStatus();
+  }, [refreshStatus, stopTeleoperation]);
+
   const handleReset = async () => {
     setResetting(true);
     try {
@@ -162,6 +387,7 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
       });
       const data = await res.json();
       if (!res.ok || !data?.success) throw new Error(data?.message || "Reset failed");
+      setFollowTelemetryTick((tick) => tick + 1);
       toast({ title: "Simulation reset requested", description: "The scene will reset on the next control tick." });
     } catch (e) {
       toast({ title: "Reset failed", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
@@ -215,13 +441,36 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
   };
 
   return (
-    <div className="min-h-screen bg-sky-50 flex items-center justify-center p-2 sm:p-4">
-      <div className="w-full h-[95vh] flex">
+    <div className="min-h-screen bg-sky-50 flex items-start lg:items-center justify-center p-2 sm:p-4">
+      <div className="w-full flex lg:h-[95vh]">
         <VisualizerPanel
           onGoBack={handleGoBack}
           className="lg:w-full"
           title={isSimBoard ? "仿真 Simulation" : "遥操作 Teleoperation"}
-          rightSlot={<TeleopCameraPanel backend={backend} cameras={simCameras} />}
+          rightSlot={
+            isSimBoard ? (
+              <div className="flex flex-col gap-3 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
+                <SimControlPanel
+                  mode={mode}
+                  active={sessionActive}
+                  switching={switching}
+                  onModeChange={handleSimModeChange}
+                  onConnectLeader={connectSimLeader}
+                  onStart={startSimSession}
+                  onStop={handleStopSim}
+                  followTelemetryTick={followTelemetryTick}
+                />
+                <TeleopCameraPanel
+                  key={`sim-cameras-${camEpoch}`}
+                  backend="sim"
+                  cameras={sessionActive ? simCameras : []}
+                  fill={false}
+                />
+              </div>
+            ) : (
+              <TeleopCameraPanel backend={backend} cameras={simCameras} />
+            )
+          }
           headerExtra={
             <>
               {backend === "sim" && (
@@ -262,30 +511,32 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
                   ↑↓ 前后 · ←→ 左右 · 左Shift 降 / 右Shift 升 · 左Ctrl 合 / 右Ctrl 开
                 </span>
               )}
-              <Select
-                value={mode}
-                onValueChange={(value) => {
-                  handleModeChange(value as TeleopMode);
-                  // Radix restores focus to the trigger after a selection; if
-                  // it stays there, arrow keys drive the dropdown instead of
-                  // the arm. Drop focus back to the page.
-                  (document.activeElement as HTMLElement | null)?.blur();
-                  requestAnimationFrame(() => {
+              {!isSimBoard && (
+                <Select
+                  value={mode}
+                  onValueChange={(value) => {
+                    handleModeChange(value as TeleopMode);
+                    // Radix restores focus to the trigger after a selection; if
+                    // it stays there, arrow keys drive the dropdown instead of
+                    // the arm. Drop focus back to the page.
                     (document.activeElement as HTMLElement | null)?.blur();
-                  });
-                }}
-                disabled={switching}
-              >
-                <SelectTrigger className="h-8 w-40 bg-sky-50 border-sky-300 text-slate-900">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
-                  <SelectItem value="leader">{TELEOP_MODE_LABELS.leader}</SelectItem>
-                  <SelectItem value="keyboard_joint">{TELEOP_MODE_LABELS.keyboard_joint}</SelectItem>
-                  <SelectItem value="keyboard_ee">{TELEOP_MODE_LABELS.keyboard_ee}</SelectItem>
-                  <SelectItem value="sim_expert">{TELEOP_MODE_LABELS.sim_expert}</SelectItem>
-                </SelectContent>
-              </Select>
+                    requestAnimationFrame(() => {
+                      (document.activeElement as HTMLElement | null)?.blur();
+                    });
+                  }}
+                  disabled={switching}
+                >
+                  <SelectTrigger className="h-8 w-40 bg-sky-50 border-sky-300 text-slate-900">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
+                    <SelectItem value="leader">{TELEOP_MODE_LABELS.leader}</SelectItem>
+                    <SelectItem value="keyboard_joint">{TELEOP_MODE_LABELS.keyboard_joint}</SelectItem>
+                    <SelectItem value="keyboard_ee">{TELEOP_MODE_LABELS.keyboard_ee}</SelectItem>
+                    <SelectItem value="sim_expert">{TELEOP_MODE_LABELS.sim_expert}</SelectItem>
+                  </SelectContent>
+                </Select>
+              )}
             </>
           }
         />

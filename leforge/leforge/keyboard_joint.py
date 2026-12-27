@@ -9,10 +9,8 @@ stay in the compact QWER/ASDF cluster:
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from lerobot.processor import (
     ProcessorStepRegistry,
@@ -35,6 +33,7 @@ try:
 except Exception:  # pragma: no cover - no graphical session
     keyboard = None
 
+from .joint_sliders import scene_joint_limits
 from .keyboard_ee import SO101_MOTOR_NAMES, TELEOP_MODE_KEYBOARD_JOINT
 
 logger = logging.getLogger(__name__)
@@ -204,34 +203,7 @@ class KeyboardJointDeltaToTarget(RobotActionProcessorStep):
 
 
 def _scene_joint_limits(robot) -> dict[str, tuple[float, float]] | None:
-    """Effective ``<motor>.pos`` bounds of a local SimRobot scene, if known.
-
-    ``layout.json`` states the arm limits in sim joint space, while teleop
-    targets are real-robot degrees; they differ by ``joint_offsets_deg``.
-    """
-    hub_path = getattr(getattr(getattr(robot, "config", None), "env", None), "hub_path", None)
-    if not hub_path:
-        return None
-    try:
-        scene_dir = Path(str(hub_path))
-        if not scene_dir.is_dir():
-            return None
-        layout = json.loads((scene_dir / "layout.json").read_text())
-        arm = layout.get("arm") or {}
-        limits = arm.get("limits_deg") or {}
-        offsets = list(arm.get("joint_offsets_deg") or [])
-        out: dict[str, tuple[float, float]] = {"gripper": (0.0, 100.0)}
-        for index, name in enumerate(SO101_MOTOR_NAMES):
-            if name == "gripper":
-                continue
-            if name not in limits:
-                return None
-            low, high = limits[name]
-            offset = float(offsets[index]) if index < len(offsets) else 0.0
-            out[name] = (float(low) - offset, float(high) - offset)
-        return out
-    except Exception:
-        return None
+    return scene_joint_limits(robot)
 
 
 def build_keyboard_joint_pipeline(
