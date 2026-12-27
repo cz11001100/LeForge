@@ -147,14 +147,17 @@ from .ssh_remote_env import start_sarm_training_remote as _start_sarm_training
 
 # Import our custom teleoperation functionality
 from .teleoperate import (
+    JointTargetsRequest,
     ResetTeleoperationRequest,
     SetTeleopModeRequest,
     TeleoperateRequest,
     UpdateEmaRequest,
     handle_get_joint_positions,
+    handle_joint_control_info,
     handle_release_keys,
     handle_reset_ball,
     handle_reset_teleoperation,
+    handle_set_joint_targets,
     handle_set_teleop_mode,
     handle_start_teleoperation,
     handle_stop_teleoperation,
@@ -518,6 +521,18 @@ def update_ema(request: UpdateEmaRequest):
 def get_joint_positions():
     """Get current robot joint positions"""
     return handle_get_joint_positions()
+
+
+@app.get("/joint-control/info")
+def joint_control_info():
+    """Slider bounds and home pose for the simulation joint-control panel"""
+    return handle_joint_control_info()
+
+
+@app.post("/joint-control/targets")
+def set_joint_targets(request: JointTargetsRequest):
+    """Apply absolute joint targets from the simulation sliders"""
+    return handle_set_joint_targets(request)
 
 
 @app.post("/start-inference")

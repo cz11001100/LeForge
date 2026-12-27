@@ -35,6 +35,7 @@ TELEOP_MODE_LEADER = "leader"
 TELEOP_MODE_KEYBOARD_EE = "keyboard_ee"
 TELEOP_MODE_KEYBOARD_JOINT = "keyboard_joint"
 TELEOP_MODE_SIM_EXPERT = "sim_expert"
+TELEOP_MODE_JOINT_SLIDERS = "joint_sliders"
 SO101_MOTOR_NAMES = (
     "shoulder_pan",
     "shoulder_lift",
@@ -47,7 +48,12 @@ SO101_MOTOR_NAMES = (
 
 def normalize_teleop_mode(value: str | None) -> str:
     """Map an incoming mode string onto a known mode; anything else is leader."""
-    if value in (TELEOP_MODE_KEYBOARD_EE, TELEOP_MODE_KEYBOARD_JOINT, TELEOP_MODE_SIM_EXPERT):
+    if value in (
+        TELEOP_MODE_KEYBOARD_EE,
+        TELEOP_MODE_KEYBOARD_JOINT,
+        TELEOP_MODE_SIM_EXPERT,
+        TELEOP_MODE_JOINT_SLIDERS,
+    ):
         return value
     return TELEOP_MODE_LEADER
 

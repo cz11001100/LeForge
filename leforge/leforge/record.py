@@ -37,6 +37,7 @@ from .dataset_repair import (
     repair_local_dataset,
 )
 from .keyboard_ee import (
+    TELEOP_MODE_JOINT_SLIDERS,
     TELEOP_MODE_KEYBOARD_EE,
     TELEOP_MODE_KEYBOARD_JOINT,
     TELEOP_MODE_LEADER,
@@ -259,6 +260,8 @@ def _validate_recording_request(request: RecordingRequest, mode: str, backend: s
     """Return a user-facing error when the selected backend lacks inputs."""
     if mode == TELEOP_MODE_SIM_EXPERT and backend != ROBOT_BACKEND_SIM:
         return "The scripted sim expert only drives the simulator backend."
+    if mode == TELEOP_MODE_JOINT_SLIDERS:
+        return "Joint slider control is only available on the simulation page, not for recording."
     if backend == ROBOT_BACKEND_SIM:
         if mode == TELEOP_MODE_LEADER and (not request.leader_port or not request.leader_config):
             return "Leader recording of the simulator requires a leader port and calibration."

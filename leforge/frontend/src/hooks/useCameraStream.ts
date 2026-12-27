@@ -39,12 +39,13 @@ export function useCameraStream(deviceId: string | undefined, paused: boolean) {
   // Only retry when we're actually in the error state, so an unrelated change
   // (e.g. plugging in a mic) never tears down a healthy stream.
   useEffect(() => {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
+    const mediaDevices = navigator.mediaDevices;
     const onDeviceChange = () => {
       if (hasErrorRef.current) setRetryKey((k) => k + 1);
     };
-    navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
-    return () =>
-      navigator.mediaDevices.removeEventListener("devicechange", onDeviceChange);
+    mediaDevices.addEventListener("devicechange", onDeviceChange);
+    return () => mediaDevices.removeEventListener("devicechange", onDeviceChange);
   }, []);
 
   useEffect(() => {
@@ -59,6 +60,9 @@ export function useCameraStream(deviceId: string | undefined, paused: boolean) {
 
     const start = async (attempt: number) => {
       try {
+        if (typeof navigator === "undefined" || !navigator.mediaDevices) {
+          throw new DOMException("Camera API unavailable", "NotSupportedError");
+        }
         stream = await navigator.mediaDevices.getUserMedia({
           video: { deviceId: { exact: deviceId } },
         });

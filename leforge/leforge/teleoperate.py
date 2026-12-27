@@ -23,7 +23,9 @@ from pydantic import BaseModel
 
 from lerobot.teleoperators.so_leader import SO101Leader, SO101LeaderConfig
 
+from .joint_sliders import JointSliderTeleop, joint_control_payload
 from .keyboard_ee import (
+    TELEOP_MODE_JOINT_SLIDERS,
     TELEOP_MODE_KEYBOARD_EE,
     TELEOP_MODE_KEYBOARD_JOINT,
     TELEOP_MODE_LEADER,
@@ -158,6 +160,8 @@ def _ordered_camera_names(robot) -> list[str]:
 
 def _validate_teleoperation_request(request: TeleoperateRequest, mode: str, backend: str) -> str | None:
     """Return a user-facing error when the selected backend lacks inputs."""
+    if mode == TELEOP_MODE_JOINT_SLIDERS and backend != ROBOT_BACKEND_SIM:
+        return "Joint slider control only drives the simulator."
     if backend == ROBOT_BACKEND_HARDWARE:
         required = {
             "leader port": request.leader_port,
@@ -303,6 +307,8 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                 teleop_device = make_keyboard_ee_teleop()
             elif mode == TELEOP_MODE_KEYBOARD_JOINT:
                 teleop_device = make_keyboard_joint_teleop()
+            elif mode == TELEOP_MODE_JOINT_SLIDERS:
+                teleop_device = JointSliderTeleop(robot)
             else:
                 teleop_device = SO101Leader(
                     SO101LeaderConfig(port=request.leader_port, id=leader_config_name)
@@ -319,7 +325,12 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                     "Make sure it's plugged in and powered on, then try again."
                 ) from e
 
-            if mode in (TELEOP_MODE_KEYBOARD_EE, TELEOP_MODE_KEYBOARD_JOINT):
+            if mode == TELEOP_MODE_JOINT_SLIDERS:
+                logger.info("Starting joint slider control...")
+                teleop_device.connect()
+                if not teleop_device.is_connected:
+                    raise RuntimeError("Joint slider control could not read the simulated robot pose.")
+            elif mode in (TELEOP_MODE_KEYBOARD_EE, TELEOP_MODE_KEYBOARD_JOINT):
                 logger.info("Starting keyboard listener...")
                 teleop_device.connect()
                 if not teleop_device.is_connected:
@@ -363,6 +374,10 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                 reset_pipeline = getattr(keyboard_pipeline, "reset", None)
                 if callable(reset_pipeline):
                     reset_pipeline()
+                if mode == TELEOP_MODE_JOINT_SLIDERS:
+                    reset_teleop = getattr(teleop_device, "reset", None)
+                    if callable(reset_teleop):
+                        reset_teleop()
                 logger.info("SimRobot teleoperation episode reset (seed=%s)", seed)
 
         except Exception as e:
@@ -616,8 +631,45 @@ def handle_reset_teleoperation(request: ResetTeleoperationRequest) -> dict[str, 
     return {"success": True, "message": "Simulation reset requested", "seed": request.seed}
 
 
+class JointTargetsRequest(BaseModel):
+    joints: dict[str, float]
+
+
+def handle_set_joint_targets(request: JointTargetsRequest) -> dict[str, Any]:
+    """Apply absolute joint targets from the simulation page sliders."""
+    if not teleoperation_active or current_robot is None:
+        return {"success": False, "message": "No active teleoperation session."}
+    if current_backend != ROBOT_BACKEND_SIM:
+        return {"success": False, "message": "Joint targets are only available in simulation."}
+    if current_teleop_mode != TELEOP_MODE_JOINT_SLIDERS or not isinstance(
+        current_teleop, JointSliderTeleop
+    ):
+        return {"success": False, "message": "Switch the teleop mode to joint sliders first."}
+    try:
+        targets = current_teleop.set_targets(request.joints)
+    except ValueError as exc:
+        return {"success": False, "message": str(exc)}
+    return {"success": True, "targets": targets}
+
+
+def handle_joint_control_info() -> dict[str, Any]:
+    """Expose slider bounds and home pose for the simulation control panel."""
+    robot = current_robot if current_backend == ROBOT_BACKEND_SIM else None
+    payload = joint_control_payload(robot)
+    return {
+        **payload,
+        "teleop_mode": current_teleop_mode,
+        "backend": current_backend,
+        "active": bool(teleoperation_active and current_backend == ROBOT_BACKEND_SIM),
+    }
+
+
 class SetTeleopModeRequest(BaseModel):
     mode: str
+    # Optional leader connection details so the simulation page can attach a
+    # physical leader arm (or start in leader mode) without a saved robot record.
+    leader_port: str | None = None
+    leader_config: str | None = None
 
 
 def handle_set_teleop_mode(
@@ -634,42 +686,91 @@ def handle_set_teleop_mode(
     mode = normalize_teleop_mode(request.mode)
     previous = current_teleop_mode
 
+    def merged(base: "TeleoperateRequest") -> "TeleoperateRequest":
+        updates: dict[str, Any] = {"teleop_mode": mode}
+        if request.leader_port is not None:
+            updates["leader_port"] = request.leader_port
+        if request.leader_config is not None:
+            updates["leader_config"] = request.leader_config
+        return base.model_copy(update=updates)
+
     if not teleoperation_active:
-        current_teleop_mode = mode
         # The page that owns the switch is reachable only after a session
         # started, so a stopped session means a crashed/ended one: bring it
         # back in the new mode rather than leaving the user with a dead page.
         if _last_request is None:
+            current_teleop_mode = mode
             return {
                 "success": True,
                 "mode": mode,
                 "restarted": False,
                 "message": "Teleop mode saved. It applies the next time teleoperation or recording starts.",
             }
-        result = handle_start_teleoperation(
-            _last_request.model_copy(update={"teleop_mode": mode}), websocket_manager
+        next_request = merged(_last_request)
+        validation_error = _validate_teleoperation_request(
+            next_request, mode, next_request.backend
         )
-        result["mode"] = mode
+        if validation_error:
+            return {
+                "success": False,
+                "mode": previous,
+                "restarted": False,
+                "message": validation_error,
+            }
+        result = handle_start_teleoperation(next_request, websocket_manager)
+        if result.get("success"):
+            current_teleop_mode = mode
+        result["mode"] = mode if result.get("success") else previous
         result["restarted"] = bool(result.get("success"))
         return result
-
-    if mode == previous:
-        return {"success": True, "mode": mode, "restarted": False, "message": "Teleop mode unchanged."}
 
     if _last_request is None:
         return {"success": False, "message": "No previous teleoperation request to restart from."}
 
-    logger.info(f"Switching teleop mode {previous} -> {mode}; restarting session")
-    current_teleop_mode = mode
+    params_changed = (
+        request.leader_port is not None and request.leader_port != _last_request.leader_port
+    ) or (
+        request.leader_config is not None
+        and request.leader_config != _last_request.leader_config
+    )
+    if mode == previous and not params_changed:
+        return {"success": True, "mode": mode, "restarted": False, "message": "Teleop mode unchanged."}
+
+    next_request = merged(_last_request)
+    validation_error = _validate_teleoperation_request(
+        next_request, mode, next_request.backend
+    )
+    if validation_error:
+        return {
+            "success": False,
+            "mode": previous,
+            "restarted": False,
+            "message": validation_error,
+        }
+
+    previous_request = _last_request
+    logger.info("Switching teleop mode %s -> %s; restarting session", previous, mode)
     stop_result = handle_stop_teleoperation()
     if not stop_result.get("success"):
         return {"success": False, "message": stop_result.get("message", "Could not stop the current session.")}
 
-    result = handle_start_teleoperation(
-        _last_request.model_copy(update={"teleop_mode": mode}), websocket_manager
-    )
-    result["mode"] = mode
-    result["restarted"] = bool(result.get("success"))
+    result = handle_start_teleoperation(next_request, websocket_manager)
+    if result.get("success"):
+        current_teleop_mode = mode
+        result["mode"] = mode
+        result["restarted"] = True
+        return result
+
+    # A bad leader port must not leave the page dead: bring the previous input
+    # back and report the new mode's error.
+    logger.warning("Teleop mode switch to %s failed: %s", mode, result.get("message"))
+    error_message = result.get("message", "")
+    restore = handle_start_teleoperation(previous_request, websocket_manager)
+    current_teleop_mode = previous
+    result["mode"] = previous if restore.get("success") else mode
+    result["restarted"] = False
+    result["restored"] = bool(restore.get("success"))
+    result["message"] = error_message or result.get("message", "")
     return result
 
 

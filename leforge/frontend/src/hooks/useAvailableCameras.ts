@@ -31,17 +31,22 @@ export function useAvailableCameras({
   const refresh = useCallback(async (): Promise<AvailableCamera[]> => {
     setIsLoading(true);
     try {
-      // Need a permission grant before enumerateDevices() returns labels.
-      try {
-        const probe = await navigator.mediaDevices.getUserMedia({ video: true });
-        probe.getTracks().forEach((t) => t.stop());
-      } catch {
-        // ignore — we'll still try to enumerate, just without labels
-      }
+      let browserDevices: { deviceId: string; label: string }[] = [];
+      // Plain-HTTP LAN origins expose no navigator.mediaDevices; the backend
+      // camera list still works without browser device labels.
+      if (typeof navigator !== "undefined" && navigator.mediaDevices) {
+        // Need a permission grant before enumerateDevices() returns labels.
+        try {
+          const probe = await navigator.mediaDevices.getUserMedia({ video: true });
+          probe.getTracks().forEach((t) => t.stop());
+        } catch {
+          // ignore — we'll still try to enumerate, just without labels
+        }
 
-      const browserDevices = (await navigator.mediaDevices.enumerateDevices())
-        .filter((d) => d.kind === "videoinput")
-        .map((d) => ({ deviceId: d.deviceId, label: d.label }));
+        browserDevices = (await navigator.mediaDevices.enumerateDevices())
+          .filter((d) => d.kind === "videoinput")
+          .map((d) => ({ deviceId: d.deviceId, label: d.label }));
+      }
 
       const r = await fetchWithHeaders(`${baseUrl}/available-cameras`);
       if (!r.ok) {
@@ -92,10 +97,11 @@ export function useAvailableCameras({
   useEffect(() => {
     if (!enabled) return;
     refresh();
+    if (typeof navigator === "undefined" || !navigator.mediaDevices) return;
+    const mediaDevices = navigator.mediaDevices;
     const handler = () => refresh();
-    navigator.mediaDevices.addEventListener("devicechange", handler);
-    return () =>
-      navigator.mediaDevices.removeEventListener("devicechange", handler);
+    mediaDevices.addEventListener("devicechange", handler);
+    return () => mediaDevices.removeEventListener("devicechange", handler);
   }, [enabled, refresh]);
 
   return { cameras, isLoading, refresh };
