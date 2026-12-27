@@ -18,11 +18,13 @@ from .jobs import (
     start_export,
     start_import,
 )
+from .profile import ImportProfile
 
 __all__ = [
     "FORMATS",
     "ExportRequest",
     "ImportRequest",
+    "ImportProfile",
     "InspectRequest",
     "detect_format",
     "format_by_key",

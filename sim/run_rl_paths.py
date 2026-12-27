@@ -274,6 +274,58 @@ def find_recording(eval_dir: Path) -> Path:
     return infos[0].parent.parent
 
 
+def prepare_rollout_for_merge(ctx: Ctx, base: Path, recorded: Path) -> Path:
+    """Reconcile metadata missing from LeRobot's evaluator on SO-101 scenes."""
+    base_info = load_json(base / "meta" / "info.json")
+    info_file = recorded / "meta" / "info.json"
+    rollout = load_json(info_file)
+    base_features = base_info["features"]
+    rollout_features = rollout["features"]
+    extra = set(rollout_features) - set(base_features)
+    missing = set(base_features) - set(rollout_features)
+    if missing or extra - {"next.success"}:
+        fail(f"回流数据的列与训练集不一致，缺少 {sorted(missing)}，额外 {sorted(extra)}")
+    if extra:
+        cleaned = ctx.run_root / "rollout_for_merge"
+        run(
+            [
+                ctx.python, "-m", "lerobot.scripts.lerobot_edit_dataset",
+                "--repo_id=eval_recording", f"--root={recorded}",
+                "--new_repo_id=eval_recording", f"--new_root={cleaned}",
+                "--operation.type=remove_feature", "--operation.feature_names=['next.success']",
+            ],
+            ctx, "path6_align_rollout",
+        )
+        recorded = cleaned
+        info_file = recorded / "meta" / "info.json"
+        rollout = load_json(info_file)
+        rollout_features = rollout["features"]
+    joint_names = [
+        "shoulder_pan.pos", "shoulder_lift.pos", "elbow_flex.pos",
+        "wrist_flex.pos", "wrist_roll.pos", "gripper.pos",
+    ]
+    layout_file = ctx.scene / "layout.json"
+    is_so101 = ctx.scene == DEFAULT_SCENE or (
+        layout_file.is_file() and load_json(layout_file).get("task", {}).get("runtime") == "so101_tabletop"
+    )
+    if is_so101 and rollout["robot_type"] is None and base_info["robot_type"] == "so_follower":
+        rollout["robot_type"] = "so_follower"
+    for key, feature in base_features.items():
+        source = rollout_features[key]
+        if any(source[field] != feature[field] for field in ("dtype", "shape")):
+            fail(f"回流数据的 {key} 类型或形状与训练集不一致")
+        if is_so101 and key in {"action", "observation.state"}:
+            if feature["names"] == joint_names and source["names"] is None and source["shape"] == [6]:
+                source["names"] = joint_names
+        if source["dtype"] == "video" and source["names"] == ["height", "width", "channel"]:
+            if feature["names"] == ["height", "width", "channels"]:
+                source["names"] = feature["names"]
+    tmp = info_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rollout, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(info_file)
+    return recorded
+
+
 def eval_cmd(
     ctx: Ctx,
     checkpoint: Path,
@@ -471,6 +523,7 @@ def eval_tdmpc(
         "observation_height": 128,
         "observation_width": 128,
         "episode_length": max_steps,
+        "instruction": ctx.task,
     }
     run(
         eval_cmd(
@@ -522,6 +575,7 @@ def path6(ctx: Ctx, base_checkpoint: Path, base_dataset: Path) -> dict:
 
     merged_dir = ctx.run_root / "dataset_flywheel"
     if not (merged_dir / "meta" / "info.json").is_file():
+        merge_recording = prepare_rollout_for_merge(ctx, base_dataset, record_root)
         run(
             [
                 ctx.python,
@@ -531,7 +585,7 @@ def path6(ctx: Ctx, base_checkpoint: Path, base_dataset: Path) -> dict:
                 f"--new_root={merged_dir}",
                 "--operation.type=merge",
                 f"--operation.repo_ids={['dataset_sq', 'eval_recording']}",
-                f"--operation.roots={[str(base_dataset), str(record_root)]}",
+                f"--operation.roots={[str(base_dataset), str(merge_recording)]}",
             ],
             ctx,
             "path6_merge",

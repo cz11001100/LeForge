@@ -20,6 +20,7 @@ import {
   XAxis,
   YAxis,
   Tooltip,
+  ReferenceLine,
   Legend,
   ResponsiveContainer,
 } from "recharts";
@@ -44,9 +45,11 @@ interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   repoId: string;
+  review?: { revision: string; episode: number; camera?: string | null; frame: number };
+  onBoundary?: (key: "start" | "stop", value: number) => void;
 }
 
-const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
+const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId, review, onBoundary }) => {
   const { baseUrl, fetchWithHeaders } = useApi();
   const [info, setInfo] = useState<DatasetEpisodesInfo | null>(null);
   const [episode, setEpisode] = useState<number | null>(null);
@@ -59,6 +62,19 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
   const [replayError, setReplayError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const windowRef = useRef<{ from: number; to: number }>({ from: 0, to: 0 });
+  const [frame, setFrame] = useState(review?.frame ?? 0);
+  const cursor = useRef(frame);
+  const [videoError, setVideoError] = useState(false);
+  const [imageError, setImageError] = useState(false);
+  const embedded = !!review && !!info?.images?.includes(camera);
+  const stillImage = review && camera && (embedded || videoError)
+    ? baseUrl + "/dataset-quality/frame?" + new URLSearchParams({
+        repo_id: repoId, episode: String(episode), camera,
+        frame: String(frame), source_revision: review.revision,
+      })
+    : "";
+  const [seriesError, setSeriesError] = useState(false);
+  const length = info?.episodes.find((e) => e.episode_index === episode)?.length ?? 0;
 
   useEffect(() => {
     if (!open) return;
@@ -69,48 +85,54 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
     setSeries(null);
     getDatasetEpisodes(baseUrl, fetchWithHeaders, repoId, controller.signal)
       .then((r) => {
-        setInfo(r);
-        if (r.episodes.length) setEpisode(r.episodes[0].episode_index);
-        if (r.cameras.length) setCamera(r.cameras[0]);
+        const cameras = review ? [...r.cameras, ...(r.images ?? [])] : r.cameras;
+        setInfo({ ...r, cameras });
+        if (r.episodes.length) setEpisode(review?.episode ?? r.episodes[0].episode_index);
+        setCamera(review?.camera && cameras.includes(review.camera) ? review.camera : cameras[0] ?? "");
       })
       .catch((e) => !controller.signal.aborted && setError(String(e?.message ?? e)))
       .finally(() => !controller.signal.aborted && setLoading(false));
     return () => controller.abort();
-  }, [open, repoId, baseUrl, fetchWithHeaders]);
+  }, [open, repoId, baseUrl, fetchWithHeaders, review]);
 
   useEffect(() => {
     if (!open || episode == null) return;
     const controller = new AbortController();
-    getDatasetEpisodeSeries(baseUrl, fetchWithHeaders, repoId, episode, controller.signal)
+    setSeries(null);
+    setSeriesError(false);
+    getDatasetEpisodeSeries(baseUrl, fetchWithHeaders, repoId, episode, controller.signal, review?.frame)
       .then(setSeries)
-      .catch(() => {});
+      .catch(() => !controller.signal.aborted && setSeriesError(true));
     return () => controller.abort();
-  }, [open, repoId, episode, baseUrl, fetchWithHeaders]);
+  }, [open, repoId, episode, baseUrl, fetchWithHeaders, review]);
 
   // v3 packs many episodes into one mp4: seek to the episode's window on
   // metadata load, and loop back to the window start when it ends.
   useEffect(() => {
-    if (!open || episode == null || !camera) return;
+    if (!open || episode == null || !camera || embedded) return;
     const controller = new AbortController();
+    windowRef.current = { from: 0, to: 0 };
+    setVideoError(false);
     getDatasetVideoWindow(baseUrl, fetchWithHeaders, repoId, episode, camera, controller.signal)
       .then((w) => {
         windowRef.current = { from: w.from_timestamp, to: w.to_timestamp };
         const v = videoRef.current;
         if (v && w.to_timestamp > w.from_timestamp) {
           const seek = () => {
-            v.currentTime = w.from_timestamp;
-            v.play().catch(() => {});
+            if (controller.signal.aborted) return;
+            v.currentTime = w.from_timestamp + (review && info ? cursor.current / info.fps : 0);
+            if (!review) v.play().catch(() => {});
           };
           if (v.readyState >= 1) seek();
           else v.addEventListener("loadedmetadata", seek, { once: true });
         }
       })
-      .catch(() => {});
+      .catch(() => !controller.signal.aborted && setVideoError(true));
     return () => controller.abort();
-  }, [open, repoId, episode, camera, baseUrl, fetchWithHeaders]);
+  }, [open, repoId, episode, camera, baseUrl, fetchWithHeaders, review, info, embedded]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || review) return;
     let cancelled = false;
     const poll = async () => {
       try {
@@ -126,7 +148,7 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
       cancelled = true;
       clearInterval(id);
     };
-  }, [open, baseUrl, fetchWithHeaders]);
+  }, [open, baseUrl, fetchWithHeaders, review]);
 
   const handleStartReplay = async () => {
     if (episode == null) return;
@@ -160,25 +182,42 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
   };
 
   const handleOpenChange = (next: boolean) => {
-    if (!next && replayStatus?.replay_active) void stopReplay(baseUrl, fetchWithHeaders);
+    if (!review && !next && replayStatus?.replay_active) void stopReplay(baseUrl, fetchWithHeaders);
     onOpenChange(next);
+  };
+
+  const moveCursor = (index: number) => {
+    cursor.current = Math.min(Math.max(0, index), Math.max(0, length - 1));
+    setFrame(cursor.current);
+  };
+
+  const seekFrame = (index: number) => {
+    moveCursor(index);
+    const v = videoRef.current;
+    if (v && info && windowRef.current.to > windowRef.current.from) {
+      v.pause();
+      v.currentTime = windowRef.current.from + cursor.current / info.fps;
+    }
   };
 
   const onTimeUpdate = () => {
     const v = videoRef.current;
     const { from, to } = windowRef.current;
-    if (v && to > from && v.currentTime >= to) {
-      v.currentTime = from;
+    if (v && to > from) {
+      if (v.currentTime >= to || v.currentTime < from - 0.001) v.currentTime = from;
+      if (review && info) moveCursor(Math.floor((v.currentTime - from) * info.fps + 0.001));
     }
   };
 
   const chartData = useMemo(() => {
     if (!series) return [];
     return series.frames.map((f, i) => {
-      const row: Record<string, number> = { frame: f };
-      series.joint_names.forEach((name, j) => {
-        row[`a_${name}`] = series.action[i]?.[j] ?? 0;
-        if (series.state.length) row[`s_${name}`] = series.state[i]?.[j] ?? 0;
+      const row: Record<string, number | null> = { frame: f };
+      series.joint_names.forEach((_, j) => {
+        row[`a_${j}`] = series.action[i]?.[j] ?? null;
+      });
+      (series.state_names ?? series.joint_names).forEach((_, j) => {
+        row[`s_${j}`] = series.state[i]?.[j] ?? null;
       });
       return row;
     });
@@ -191,11 +230,11 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
       <DialogContent className="bg-sky-100 border-sky-200 text-slate-900 sm:max-w-[960px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="text-slate-900 text-center text-xl font-bold">
-            数据集可视化 Dataset Viewer · {repoId}
+            {review ? "录像与关节复核" : "数据集可视化 Dataset Viewer"} · {repoId}
           </DialogTitle>
         </DialogHeader>
 
-        <div className="rounded-lg border border-sky-300 bg-sky-50 p-3">
+        {!review && <div className="rounded-lg border border-sky-300 bg-sky-50 p-3">
           <div className="flex flex-wrap items-center gap-3">
             <div>
               <div className="text-sm font-semibold text-slate-900">SimRobot replay</div>
@@ -226,7 +265,7 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
               ))}
             </div>
           )}
-        </div>
+        </div>}
 
         {loading && (
           <div className="flex items-center justify-center gap-2 py-10 text-slate-600">
@@ -239,6 +278,7 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">
               <Select
+                disabled={!!review}
                 value={String(episode)}
                 onValueChange={(v) => setEpisode(Number(v))}
               >
@@ -253,13 +293,18 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
                   ))}
                 </SelectContent>
               </Select>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 {info.cameras.map((c) => (
                   <Button
                     key={c}
                     size="sm"
                     variant={camera === c ? "default" : "outline"}
-                    onClick={() => setCamera(c)}
+                    onClick={() => {
+                      if (c === camera) return;
+                      setVideoError(false);
+                      setImageError(false);
+                      setCamera(c);
+                    }}
                     className={
                       camera === c
                         ? "bg-cyan-600 hover:bg-cyan-700 text-white"
@@ -277,7 +322,16 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
               )}
             </div>
 
-            {camera && (
+            {videoError && <p className="text-sm text-amber-800">
+              {review ? "浏览器无法播放录像，已切换到逐帧预览。" : "录像或时间窗不可读，请切换相机或检查浏览器解码支持。"}
+            </p>}
+            {stillImage && <>
+              <img key={stillImage} src={stillImage} alt={shortCam(camera) + " · 第 " + frame + " 帧"}
+                className="mx-auto max-h-[420px] rounded-lg object-contain"
+                onError={() => setImageError(true)} onLoad={() => setImageError(false)} />
+              {imageError && <p className="text-red-700">此帧无法读取，请尝试相邻帧或刷新质检记录。</p>}
+            </>}
+            {camera && !stillImage && (
               <video
                 ref={videoRef}
                 key={`${episode}-${camera}`}
@@ -287,17 +341,36 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
                 preload="auto"
                 src={datasetVideoUrl(baseUrl, repoId, episode, camera)}
                 onTimeUpdate={onTimeUpdate}
+                onError={() => setVideoError(true)}
+                onSeeked={onTimeUpdate}
                 className="w-full max-h-[420px] rounded-lg border border-sky-300 bg-sky-50"
               />
             )}
 
+            {review && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <Button size="sm" variant="outline" onClick={() => seekFrame(frame - 1)} disabled={frame <= 0}>上一帧</Button>
+                <input aria-label="定位帧" type="range" min={0} max={Math.max(0, length - 1)} value={frame}
+                  onChange={(e) => seekFrame(Number(e.target.value))} className="min-w-28 flex-1 accent-cyan-700" />
+                <span className="tabular-nums">{frame} / {length - 1}</span>
+                <Button size="sm" variant="outline" onClick={() => seekFrame(frame + 1)} disabled={frame >= length - 1}>下一帧</Button>
+                {onBoundary && (["start", "stop"] as const).map((key) => (
+                  <Button key={key} size="sm" onClick={() => {
+                    onBoundary(key, key === "start" ? frame : frame + 1);
+                    onOpenChange(false);
+                  }}>{key === "start" ? "设为首帧" : "设为末帧"}</Button>
+                ))}
+              </div>
+            )}
+            {seriesError && <p className="text-sm text-red-700">关节曲线读取失败。</p>}
             {series && chartData.length > 0 && (
               <div className="space-y-2">
                 <div className="text-sm text-slate-700">关节曲线（实线=动作，虚线=状态）</div>
                 <div className="bg-sky-50/60 border border-sky-300 rounded-lg p-3">
                   <ResponsiveContainer width="100%" height={260}>
                     <LineChart data={chartData} margin={{ top: 5, right: 10, bottom: 5, left: 0 }}>
-                      <XAxis dataKey="frame" stroke="#64748b" fontSize={11} />
+                      <XAxis dataKey="frame" type="number" domain={["dataMin", "dataMax"]} stroke="#64748b" fontSize={11} />
+                      {review && <ReferenceLine x={frame} stroke="#be123c" strokeWidth={2} />}
                       <YAxis stroke="#64748b" fontSize={11} />
                       <Tooltip
                         contentStyle={{
@@ -310,9 +383,9 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
                       <Legend wrapperStyle={{ fontSize: 11 }} />
                       {series.joint_names.map((name, j) => (
                         <Line
-                          key={`a_${name}`}
-                          type="monotone"
-                          dataKey={`a_${name}`}
+                          key={`a_${j}`}
+                          type="linear"
+                          dataKey={`a_${j}`}
                           name={name}
                           stroke={JOINT_COLORS[j % JOINT_COLORS.length]}
                           dot={false}
@@ -320,11 +393,11 @@ const DatasetViewer: React.FC<Props> = ({ open, onOpenChange, repoId }) => {
                         />
                       ))}
                       {series.state.length > 0 &&
-                        series.joint_names.map((name, j) => (
+                        (series.state_names ?? series.joint_names).map((name, j) => (
                           <Line
-                            key={`s_${name}`}
-                            type="monotone"
-                            dataKey={`s_${name}`}
+                            key={`s_${j}`}
+                            type="linear"
+                            dataKey={`s_${j}`}
                             name={`${name} (state)`}
                             stroke={JOINT_COLORS[j % JOINT_COLORS.length]}
                             strokeDasharray="4 3"

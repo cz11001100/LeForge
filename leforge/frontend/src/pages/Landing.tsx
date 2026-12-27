@@ -34,7 +34,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { isHostedSpace } from "@/lib/isHostedSpace";
-import { getTeleopMode } from "@/lib/teleopMode";
+import { getRecordingMode } from "@/lib/teleopMode";
 import { startSimTeleoperation } from "@/lib/teleopStart";
 import {
   WorldMode,
@@ -93,7 +93,7 @@ const Landing = () => {
   const [resetTimeS, setResetTimeS] = useState(15);
   const [streamingEncoding, setStreamingEncoding] = useState(true);
   const [recordingBackend, setRecordingBackend] = useState<"hardware" | "sim">("hardware");
-  const [recordingSimTarget, setRecordingSimTarget] = useState<"grasp the red ball" | "grasp the blue ball">("grasp the red ball");
+  const [recordingSimTarget, setRecordingSimTarget] = useState("grasp the red ball");
   const [resume, setResume] = useState(false);
   const [resumeRepoId, setResumeRepoId] = useState<string | null>(null); // Full repo_id for resume
   const [cameras, setCameras] = useState<CameraConfig[]>([]);
@@ -180,6 +180,10 @@ const Landing = () => {
       setDatasetName(namePart);
       if (navState?.resumeTask) {
         setSingleTask(navState.resumeTask);
+        if (datasetMatchesBoard(resumeDatasetFromNav, "sim")) {
+          setRecordingBackend("sim");
+          setRecordingSimTarget(navState.resumeTask);
+        }
       }
       setResume(true);
       setShowRecordingModal(true);
@@ -322,9 +326,9 @@ const Landing = () => {
   };
 
   const handleStartRecording = async () => {
-    const teleopMode = getTeleopMode();
     const robot = selectedRecord;
     const backend = effectiveRecordingBackend;
+    const teleopMode = getRecordingMode(backend);
     if (backend === "hardware" && !robot) {
       toast({
         title: "No robot selected",
@@ -349,7 +353,7 @@ const Landing = () => {
       });
       return;
     }
-    if (!datasetName || !singleTask) {
+    if (!datasetName || (backend !== "sim" && !singleTask)) {
       toast({
         title: "Missing dataset details",
         description: "Please enter a dataset name and task description.",
@@ -411,7 +415,7 @@ const Landing = () => {
       leader_config: robot?.leader_config ?? "",
       follower_config: backend === "sim" ? "" : robot?.follower_config ?? "",
       dataset_repo_id: datasetRepoId,
-      single_task: singleTask,
+      single_task: backend === "sim" ? recordingSimTarget : singleTask,
       num_episodes: numEpisodes,
       episode_time_s: episodeTimeS,
       reset_time_s: resetTimeS,

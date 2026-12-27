@@ -1,0 +1,47 @@
+<mujoco model="so101_bin">
+  <statistic center="0.30 -0.06 0.10" extent="0.65"/>
+  <visual>
+    <headlight diffuse="0.25 0.25 0.25" ambient="0.15 0.15 0.15"/>
+    <global offwidth="1280" offheight="960"/>
+  </visual>
+  <custom>
+    <text name="instruction" data="put the red ball in the bin"/>
+  </custom>
+  <asset>
+    <material name="table" rgba="0.56 0.56 0.56 1"/>
+    <material name="bin" rgba="0.12 0.52 0.30 1"/>
+  </asset>
+  <default>
+    <default class="sphere">
+      <geom type="sphere" size="0.026" mass="0.03" condim="4"
+            friction="1.2 0.05 0.01" solref="0.01 1"/>
+    </default>
+    <default class="bin">
+      <geom type="box" material="bin" friction="1 0.05 0.01"/>
+    </default>
+  </default>
+  <worldbody>
+    <light pos="0 0 3.5" dir="0 0 -1" directional="true" castshadow="false"/>
+    <light pos="0.3 -0.4 0.8" dir="-0.3 0.5 -1" diffuse="0.28 0.28 0.28" castshadow="false"/>
+    <geom name="table" type="box" size="0.40 0.50 0.015" pos="0.343 0 -0.015" material="table"/>
+    <site name="so101_mount" pos="0 0 0"/>
+    <body name="red_ball" pos="0.29 -0.04 0.026">
+      <freejoint/>
+      <geom class="sphere" rgba="0.77 0.06 0.04 1"/>
+    </body>
+    <body name="blue_ball" pos="0.36 -0.09 0.026">
+      <freejoint/>
+      <geom class="sphere" rgba="0.05 0.14 0.74 1"/>
+    </body>
+    <body name="bin" pos="0.326 -0.224 0">
+      <geom name="bin_floor" class="bin" size="0.062 0.062 0.004" pos="0 0 0.004"/>
+      <geom class="bin" size="0.004 0.062 0.034" pos="0.058 0 0.034"/>
+      <geom class="bin" size="0.004 0.062 0.034" pos="-0.058 0 0.034"/>
+      <geom class="bin" size="0.054 0.004 0.034" pos="0 0.058 0.034"/>
+      <geom class="bin" size="0.054 0.004 0.034" pos="0 -0.058 0.034"/>
+      <site name="bin_interior" type="box" size="0.054 0.054 0.030" pos="0 0 0.038" rgba="0 0 0 0"/>
+    </body>
+    <camera name="top" pos="0.333 -0.0555 0.45" xyaxes="0 0.9842 -0.1769 -0.9961 0.0156 0.0867" fovy="44"/>
+    <camera name="front" pos="0.533 -0.4555 0.20" quat="0.9001 0.3925 0.0756 0.1733" fovy="60"/>
+  </worldbody>
+</mujoco>

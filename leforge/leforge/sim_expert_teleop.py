@@ -1,29 +1,14 @@
 """Scripted expert for the SO-101 tabletop simulator.
 
-Recording demonstrations normally needs a human on the keyboard. This module
-drives the simulated arm from privileged simulator state (target ball pose,
-joint state, gripper frame) and emits ordinary joint-position targets through
-exactly the same action path a teleoperator uses, so a session can be captured
-unattended.
-
-It is a *planner*, not a physics cheat: the environment's ``grasp_assist`` stays
-off, nothing is teleported or attached, and every frame in the dataset is the
-action the actuators really received. Whether the ball ends up lifted is
-decided by the simulator alone, so a failed grasp stays a failed grasp.
-
-The controller plans three joint-space waypoints per episode with a numeric IK
-solve on the scene's own model (hover above the ball, jaws straddling the ball
-centre, and a straight-up lift), then tracks them with rate-limited joint
-targets. A task-space Jacobian controller was tried first and stalled: with the
-wrist pinned at its upper limit the hover pose above the ball is not reachable
-with the jaws pointing straight down, so the arm sat in a compromise between the
-position and orientation tasks until the phase timed out.
+The calibrated tabletop uses the initial top RGB image and joint readings.
+The legacy state-based numeric IK remains available for other layouts. Both
+paths emit ordinary joint targets through the same pipeline as teleoperation.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -43,6 +28,7 @@ from lerobot.teleoperators.config import TeleoperatorConfig
 from lerobot.teleoperators.teleoperator import Teleoperator
 
 from .keyboard_ee import SO101_MOTOR_NAMES, TELEOP_MODE_SIM_EXPERT
+from .sim_ball_grasp import FAR_POSES, Trajectory, locate_ball, locate_neighbor, plan_with_clearance
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +44,7 @@ JAW_BODY = "gripper"
 
 @dataclass
 class ExpertTuning:
-    """Motion parameters, in metres / degrees / control ticks."""
+    """Parameters for the legacy numeric planner on non-RGB scenes."""
 
     # Height of the grasp point above the ball centre before descending.
     hover_height: float = 0.09
@@ -125,14 +111,25 @@ class ExpertTuning:
 
 
 class SimGraspExpert:
-    """Closed-loop grasp controller for ``SO101Env``.
+    """Scripted grasp controller for ``SO101Env``.
 
     ``act()`` returns one action in the environment's own units: real-robot
     degrees for the five arm joints and 0-100 for the gripper.
     """
 
-    def __init__(self, env, tuning: ExpertTuning | None = None):
+    def __init__(
+        self, env, tuning: ExpertTuning | None = None, *,
+        far_poses=FAR_POSES, open_space=False, forward_grasps=False, extended=False,
+    ):
         self.env = env
+        self.far_poses = far_poses
+        self.open_space = open_space
+        self.forward_grasps = forward_grasps
+        self.extended = extended
+        task = getattr(env, "layout", {}).get("task") or {}
+        self.use_top_rgb = task.get("expert") == "top_rgb"
+        self._trajectory: Trajectory = []
+        self._start_step = 0
         self.tuning = tuning or ExpertTuning()
         self._phase = "approach"
         self._ticks = 0
@@ -428,7 +425,6 @@ class SimGraspExpert:
 
     def _ball_geom(self, world) -> int:
         """Collision geom of the target ball."""
-        import mujoco
 
         if self._ball_geom_id is None:
             body = world.ball_bodies[self.env._target_ball]
@@ -599,6 +595,10 @@ class SimGraspExpert:
         self._segment = 0
         self._segment_ticks = 0
         self._plan_ball = None
+        self._trajectory = []
+        self.pose_id = -1
+        self.clearance_m = None
+        self.neighbor = None
         self._q_cmd = None
         logger.info("Sim expert: new episode, target ball %s", getattr(self.env, "_target_ball", "?"))
 
@@ -631,10 +631,41 @@ class SimGraspExpert:
         self._phase, self._ticks = "approach", 0
         self._segment, self._segment_ticks = 0, 0
 
-    def act(self) -> np.ndarray:
+    def _rgb_action(self, world, top_rgb: np.ndarray | None = None) -> np.ndarray:
+        if not self._trajectory:
+            self._start_step = self.env._steps
+            camera = self.env.layout["cameras"]["top"]
+            image = world.render("top") if top_rgb is None else top_rgb
+            ball = locate_ball(image, self.env._target_ball, camera, world.ball_radius)
+            state = world.joint_state()
+            if ball is not None:
+                self.neighbor = locate_neighbor(image, self.env._target_ball, camera, world.ball_radius)
+                self._trajectory, self.pose_id, self.clearance_m = plan_with_clearance(
+                    world, state, ball, self.neighbor, self.env._target_ball, self.env.fps,
+                    poses=self.far_poses, open_space=self.open_space,
+                    forward_grasps=self.forward_grasps,
+                    extended=self.extended,
+                )
+            if not self._trajectory:
+                # A miss is a failed demonstration. Never substitute the
+                # simulator's object pose when the camera cannot locate it.
+                logger.warning("Sim expert: target not visible, out of reach or obstructed")
+                self._trajectory = [("miss", state)]
+        index = self.env._steps - self._start_step
+        if index >= len(self._trajectory) and self._phase != "miss":
+            self._phase = "hold"
+            return self._trajectory[-1][1].copy()
+        self._phase, command = self._trajectory[min(index, len(self._trajectory) - 1)]
+        return command.copy()
+
+    def act(self, *, top_rgb: np.ndarray | None = None) -> np.ndarray:
+        if getattr(self.env, "grasp_assist", False):
+            raise ValueError("SimGraspExpert requires grasp_assist=False")
         if self._new_episode():
             self.reset()
         world = self._world()
+        if self.use_top_rgb:
+            return self._rgb_action(world, top_rgb)
         tuning = self.tuning
 
         state = np.asarray(world.joint_state(), dtype=float)
@@ -683,18 +714,15 @@ class SimGraspExpert:
                     self._retry(world, ball, f"frame is {site_error:.3f} m off the ball")
                 else:
                     self._phase, self._ticks = "close", 0
-        elif self._phase == "close":
-            if self._ticks >= tuning.close_ticks:
-                self._phase, self._ticks = "lift", 0
-        elif self._phase == "lift":
-            # Nothing in the jaws: the ball stayed on the table. Open up and
-            # try again rather than lifting an empty gripper for the camera.
-            if (
-                self._ticks > tuning.lift_check_ticks
-                and float(np.linalg.norm(grasp_point - ball)) > tuning.held_distance_m
-                and can_retry
-            ):
-                self._retry(world, ball, "the jaws came up empty")
+        elif self._phase == "close" and self._ticks >= tuning.close_ticks:
+            self._phase, self._ticks = "lift", 0
+        elif (
+            self._phase == "lift"
+            and self._ticks > tuning.lift_check_ticks
+            and float(np.linalg.norm(grasp_point - ball)) > tuning.held_distance_m
+            and can_retry
+        ):
+            self._retry(world, ball, "the jaws came up empty")
         return np.concatenate([self._q_cmd, [float(np.clip(self._gripper_cmd, 0.0, 100.0))]])
 
     @property

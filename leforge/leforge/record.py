@@ -263,6 +263,12 @@ def _validate_recording_request(request: RecordingRequest, mode: str, backend: s
     if mode == TELEOP_MODE_JOINT_SLIDERS:
         return "Joint slider control is only available on the simulation page, not for recording."
     if backend == ROBOT_BACKEND_SIM:
+        if mode == TELEOP_MODE_SIM_EXPERT:
+            from .sim_runtime import resolve_robot_scene, scene_profile
+
+            profile = scene_profile(resolve_robot_scene(request.sim_env, request.sim_task))
+            if profile.tasks and (request.sim_task or profile.default_task) not in profile.expert_tasks:
+                return "脚本专家只支持抓取任务。录制放置任务请使用键盘或主臂遥操作。"
         if mode == TELEOP_MODE_LEADER and (not request.leader_port or not request.leader_config):
             return "Leader recording of the simulator requires a leader port and calibration."
         return None
@@ -2104,11 +2110,16 @@ def record_with_web_events(cfg: RecordConfig, web_events: dict) -> LeRobotDatase
                     break
                 continue
 
-            # The scripted expert is unattended: keep only the episodes that
-            # really lifted the ball, so the dataset contains no failed demos.
+            # Some environments terminate on failure too. Save only a scored
+            # success from the single local robot, never an assisted demo.
             if sim_mode and cfg.teleop is not None and cfg.teleop.type == TELEOP_MODE_SIM_EXPERT:
                 latest = getattr(robot, "latest", None)
-                lifted = latest is not None and any(bool(flag) for flag in latest.terminated)
+                lifted = (
+                    latest is not None
+                    and bool(latest.terminated[0])
+                    and bool(latest.is_success[0])
+                    and not bool(latest.metrics.get("grasp_assist_used", [False])[0])
+                )
                 if not lifted:
                     sim_attempts += 1
                     envs = getattr(getattr(robot, "_env", None), "_envs", None) or []

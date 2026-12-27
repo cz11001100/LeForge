@@ -22,8 +22,9 @@ import json
 import sys
 from pathlib import Path
 
-from .jobs import ExportRequest, ImportRequest, run_export_sync, run_import_sync
 from .formats import inspect_source
+from .jobs import ExportRequest, ImportRequest, run_export_sync, run_import_sync
+from .profile import ImportProfile
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -33,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     inspect_p = sub.add_parser("inspect", help="Detect and summarize a source dataset")
     inspect_p.add_argument("--path", required=True)
     inspect_p.add_argument("--preset", default=None)
+    inspect_p.add_argument("--fps", type=float)
 
     import_p = sub.add_parser("import", help="Convert an external format into LeRobotDataset v3")
     import_p.add_argument("--preset", required=True)
@@ -43,6 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     import_p.add_argument("--state-key", default=None)
     import_p.add_argument("--action-key", default=None)
     import_p.add_argument("--no-video", action="store_true")
+    for command in (inspect_p, import_p):
+        command.add_argument("--profile", type=Path, help="字段映射和内容质检 JSON 配置文件")
 
     export_p = sub.add_parser("export", help="Export a LeRobotDataset to an external format")
     export_p.add_argument("--preset", required=True)
@@ -52,9 +56,17 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
+        profile = None
+        if getattr(args, "profile", None):
+            profile = ImportProfile.model_validate_json(args.profile.read_text(encoding="utf-8-sig"))
         if args.command == "inspect":
-            result = inspect_source(args.path, args.preset)
+            result = inspect_source(args.path, args.preset, profile, args.fps)
         elif args.command == "import":
+            settings = profile.model_dump() if profile else {}
+            if args.state_key:
+                settings["state_key"] = args.state_key
+            if args.action_key:
+                settings["action_key"] = args.action_key
             result = run_import_sync(
                 ImportRequest(
                     preset=args.preset,
@@ -62,9 +74,8 @@ def main(argv: list[str] | None = None) -> int:
                     target_repo_id=args.repo_id,
                     fps=args.fps,
                     task=args.task,
-                    state_key=args.state_key,
-                    action_key=args.action_key,
                     video=not args.no_video,
+                    **settings,
                 )
             )
         else:

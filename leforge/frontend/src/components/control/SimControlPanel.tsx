@@ -402,7 +402,9 @@ const SimControlPanel: React.FC<SimControlPanelProps> = ({
           ? "sending joint targets"
           : mode === "leader"
             ? "following leader arm"
-            : "keyboard input"
+            : mode === "sim_expert"
+              ? "scripted grasp"
+              : "keyboard input"
         : "session stopped";
 
   return (

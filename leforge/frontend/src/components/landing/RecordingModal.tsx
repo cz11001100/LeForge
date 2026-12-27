@@ -1,3 +1,4 @@
+import BuiltinSimTaskSelect from "@/components/BuiltinSimTaskSelect";
 import React from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,7 +28,7 @@ import {
 } from "@/components/ui/select";
 import { useHfAuth } from "@/contexts/HfAuthContext";
 import { RobotRecord } from "@/hooks/useRobots";
-import { getTeleopMode, TELEOP_MODE_LABELS } from "@/lib/teleopMode";
+import { getRecordingMode, TELEOP_MODE_LABELS } from "@/lib/teleopMode";
 
 interface RecordingModalProps {
   open: boolean;
@@ -49,8 +50,8 @@ interface RecordingModalProps {
   setBackend: (value: "hardware" | "sim") => void;
   // SIM board: the recording backend is fixed to the simulator.
   backendLocked?: boolean;
-  simTarget: "grasp the red ball" | "grasp the blue ball";
-  setSimTarget: (value: "grasp the red ball" | "grasp the blue ball") => void;
+  simTarget: string;
+  setSimTarget: (value: string) => void;
   resume: boolean;
   setResume: (value: boolean) => void;
   emaEnabled: boolean;
@@ -91,8 +92,9 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
 }) => {
   const { auth } = useHfAuth();
 
+  const recordingMode = getRecordingMode(backend);
   const canStart = backend === "sim"
-    ? getTeleopMode() !== "leader" || (!!robot?.leader_port && !!robot?.leader_config)
+    ? recordingMode !== "leader" || (!!robot?.leader_port && !!robot?.leader_config)
     : !!robot && robot.is_clean;
 
   return (
@@ -159,15 +161,14 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                 </div>
                 <div className="space-y-2">
                   <Label className="text-sm font-medium text-slate-700">Simulation target</Label>
-                  <Select value={simTarget} onValueChange={(value) => setSimTarget(value as typeof simTarget)}>
-                    <SelectTrigger className="bg-sky-50 border-sky-300 text-slate-900">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="bg-sky-100 border-sky-300 text-slate-900">
-                      <SelectItem value="grasp the red ball">Grasp red ball</SelectItem>
-                      <SelectItem value="grasp the blue ball">Grasp blue ball</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <BuiltinSimTaskSelect
+                    value={simTarget}
+                    expertOnly={recordingMode === "sim_expert"}
+                    onChange={(value) => {
+                      if (!singleTask.trim() || singleTask === simTarget) setSingleTask(value);
+                      setSimTarget(value);
+                    }}
+                  />
                 </div>
                 </>
               ) : !robot ? (
@@ -255,7 +256,8 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                   </Label>
                   <Input
                     id="singleTask"
-                    value={singleTask}
+                    value={backend === "sim" ? simTarget : singleTask}
+                    readOnly={backend === "sim"}
                     onChange={(e) => setSingleTask(e.target.value)}
                     placeholder="e.g., pick up the red block and place it on the blue square"
                     className="bg-sky-50 border-sky-300 text-slate-900"
@@ -353,7 +355,7 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                 <div className="flex items-center justify-between pt-2 border-t border-sky-300">
                   <span className="text-sm text-slate-700">Teleop input</span>
                   <span className="text-sm font-medium text-slate-900">
-                    {TELEOP_MODE_LABELS[getTeleopMode()]}
+                    {TELEOP_MODE_LABELS[recordingMode]}
                   </span>
                 </div>
                 {backend === "hardware" && (

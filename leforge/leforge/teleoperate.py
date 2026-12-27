@@ -78,7 +78,7 @@ class TeleoperateRequest(BaseModel):
     leader_config: str = ""
     follower_config: str = ""
     ema_alpha: float | None = None  # EMA low-pass filter for jitter reduction
-    teleop_mode: str = TELEOP_MODE_LEADER  # "leader" or "keyboard_ee"
+    teleop_mode: str = TELEOP_MODE_LEADER
     backend: str = ROBOT_BACKEND_HARDWARE  # "hardware" or "sim"
     sim_env: str = ""  # empty/builtin resolves to the vendored SO-101 scene
     sim_task_id: int | None = None
@@ -161,10 +161,20 @@ def _ordered_camera_names(robot) -> list[str]:
 
 def _validate_teleoperation_request(request: TeleoperateRequest, mode: str, backend: str) -> str | None:
     """Return a user-facing error when the selected backend lacks inputs."""
-    if mode == TELEOP_MODE_SIM_EXPERT and backend != ROBOT_BACKEND_SIM:
-        return "The scripted sim expert only drives the simulator backend."
     if mode == TELEOP_MODE_JOINT_SLIDERS and backend != ROBOT_BACKEND_SIM:
         return "Joint slider control only drives the simulator."
+    if mode == TELEOP_MODE_SIM_EXPERT:
+        from .sim_runtime import resolve_robot_scene, scene_profile
+
+        if backend != ROBOT_BACKEND_SIM:
+            return "脚本专家仅可用于仿真。"
+        try:
+            profile = scene_profile(resolve_robot_scene(request.sim_env, request.sim_task))
+        except ValueError as exc:
+            return str(exc)
+        if (request.sim_task or profile.default_task) not in profile.expert_tasks:
+            return "脚本专家需要本地仿真场景的抓取任务。"
+        return None
     if backend == ROBOT_BACKEND_HARDWARE:
         required = {
             "leader port": request.leader_port,
@@ -296,6 +306,11 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                 )
 
             logger.info("Initializing Robot backend %s...", backend)
+            episode_length = request.sim_episode_length
+            if mode == TELEOP_MODE_SIM_EXPERT and "sim_episode_length" not in request.model_fields_set:
+                # Bound automatic retries on a missed grasp. Manual sessions
+                # keep their long interactive horizon.
+                episode_length = 400
             robot = create_robot(
                 backend=backend,
                 follower_port=request.follower_port,
@@ -304,7 +319,7 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                 sim_env=request.sim_env,
                 sim_task_id=request.sim_task_id,
                 sim_task=request.sim_task,
-                sim_episode_length=request.sim_episode_length,
+                sim_episode_length=episode_length,
             )
             if mode == TELEOP_MODE_KEYBOARD_EE:
                 teleop_device = make_keyboard_ee_teleop()
@@ -359,18 +374,17 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                 teleop_device.bus.write_calibration(teleop_device.calibration)
                 teleop_device.configure()
 
-            keyboard_pipeline = None
+            action_pipeline = None
             if mode == TELEOP_MODE_KEYBOARD_EE:
                 logger.info("Building keyboard -> IK pipeline...")
-                keyboard_pipeline = build_keyboard_ee_pipeline(robot)
+                action_pipeline = build_keyboard_ee_pipeline(robot)
             elif mode == TELEOP_MODE_KEYBOARD_JOINT:
                 logger.info("Building keyboard -> joint pipeline...")
-                keyboard_pipeline = build_keyboard_joint_pipeline(robot)
+                action_pipeline = build_keyboard_joint_pipeline(robot)
             elif mode == TELEOP_MODE_SIM_EXPERT:
                 from .sim_expert_teleop import build_sim_expert_pipeline
 
-                logger.info("Building scripted expert pipeline...")
-                keyboard_pipeline = build_sim_expert_pipeline(robot)
+                action_pipeline = build_sim_expert_pipeline(robot)
 
             current_robot = robot
             current_teleop = teleop_device
@@ -385,7 +399,7 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
 
             def reset_sim_episode(seed: int | None = None) -> None:
                 robot.start_episode(seed=seed)
-                reset_pipeline = getattr(keyboard_pipeline, "reset", None)
+                reset_pipeline = getattr(action_pipeline, "reset", None)
                 if callable(reset_pipeline):
                     reset_pipeline()
                 reset_teleop = getattr(teleop_device, "reset", None)
@@ -407,7 +421,7 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
             broadcast_interval = 0.05  # 20 FPS
             # Simulation advances at its configured control rate; keyboard mode
             # also reads the follower every iteration for IK.
-            loop_period = 1.0 / 30 if backend == ROBOT_BACKEND_SIM or keyboard_pipeline is not None else 0.0
+            loop_period = 1.0 / 30 if backend == ROBOT_BACKEND_SIM or action_pipeline is not None else 0.0
 
             while teleoperation_active and _is_current_session(session_id):
                 loop_start = time.perf_counter()
@@ -454,9 +468,9 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
                             logger.warning("SimRobot automatic reset failed: %s", e)
                         continue
 
-                if keyboard_pipeline is not None:
+                if action_pipeline is not None:
                     obs = robot.get_observation()
-                    action = keyboard_pipeline((teleop_device.get_action(), obs))
+                    action = action_pipeline((teleop_device.get_action(), obs))
                 else:
                     obs = None
                     action = teleop_device.get_action()
@@ -698,6 +712,8 @@ def handle_set_teleop_mode(
 
     mode = normalize_teleop_mode(request.mode)
     previous = current_teleop_mode
+    if mode == TELEOP_MODE_SIM_EXPERT and teleoperation_active and current_backend != ROBOT_BACKEND_SIM:
+        return {"success": False, "message": "请先切换到仿真环境，再启动脚本专家。"}
 
     def merged(base: "TeleoperateRequest") -> "TeleoperateRequest":
         updates: dict[str, Any] = {"teleop_mode": mode}

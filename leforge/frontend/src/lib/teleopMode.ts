@@ -20,9 +20,10 @@ export const TELEOP_MODE_LABELS: Record<SimControlMode, string> = {
   sim_expert: "Sim expert 自动专家",
 };
 
-/** Modes the simulation page can run; `sim_expert` stays recording-only. */
+/** The simulator also supports scripted control without physical devices. */
 export const SIM_CONTROL_MODES: SimControlMode[] = [
   "joint_sliders",
+  "sim_expert",
   "leader",
   "keyboard_joint",
   "keyboard_ee",
@@ -31,7 +32,7 @@ export const SIM_CONTROL_MODES: SimControlMode[] = [
 export const getTeleopMode = (): TeleopMode => {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
-    return stored === "keyboard_ee" || stored === "keyboard_joint" || stored === "sim_expert"
+    return stored === "keyboard_ee" || stored === "keyboard_joint"
       ? stored
       : "leader";
   } catch {
@@ -64,4 +65,13 @@ export const saveSimControlMode = (mode: SimControlMode): void => {
   } catch {
     // Storage may be unavailable; the in-memory choice still applies to this page.
   }
+};
+
+/** Sliders only drive the live preview. Keep scripted control off hardware. */
+export const getRecordingMode = (backend: "hardware" | "sim"): TeleopMode => {
+  if (backend === "sim") {
+    const mode = getSimControlMode();
+    if (mode !== "joint_sliders") return mode;
+  }
+  return getTeleopMode();
 };

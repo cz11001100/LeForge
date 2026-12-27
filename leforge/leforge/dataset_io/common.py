@@ -38,11 +38,16 @@ class Episode:
     images: dict[str, list[np.ndarray]] = field(default_factory=dict)
     task: str = ""
     fps: float | None = None
+    frame_tasks: list[str] | None = None
+    state_names: list[str] | None = None
+    action_names: list[str] | None = None
 
     @property
     def length(self) -> int:
         lengths = [len(self.state), len(self.action)]
         lengths += [len(v) for v in self.images.values()]
+        if self.frame_tasks is not None:
+            lengths.append(len(self.frame_tasks))
         return min(lengths) if lengths else 0
 
     def cropped(self) -> Episode:
@@ -54,6 +59,9 @@ class Episode:
             images={k: v[:n] for k, v in self.images.items()},
             task=self.task,
             fps=self.fps,
+            frame_tasks=None if self.frame_tasks is None else self.frame_tasks[:n],
+            state_names=self.state_names,
+            action_names=self.action_names,
         )
 
 
@@ -111,7 +119,10 @@ def decode_encoded_image(buffer: Any) -> np.ndarray:
     """Decode a JPEG/PNG byte blob into RGB uint8 (H, W, 3)."""
     import cv2
 
-    arr = np.asarray(buffer)
+    if isinstance(buffer, (bytes, bytearray, memoryview)):
+        arr = np.frombuffer(buffer, dtype=np.uint8)
+    else:
+        arr = np.asarray(buffer)
     if arr.dtype != np.uint8:
         arr = arr.astype(np.uint8, copy=False)
     decoded = cv2.imdecode(np.frombuffer(arr.tobytes(), np.uint8), cv2.IMREAD_COLOR)

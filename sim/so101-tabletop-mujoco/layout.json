@@ -222,6 +222,14 @@
     }
   },
   "task": {
-    "instruction": "grasp the red ball"
+    "runtime": "so101_tabletop",
+    "expert": "top_rgb",
+    "instruction": "grasp the red ball",
+    "goals": {
+      "grasp the red ball": {"target": "red_ball", "goal": "lift"},
+      "grasp the blue ball": {"target": "blue_ball", "goal": "lift"},
+      "place the red ball on the plate": {"target": "red_ball", "goal": "place_on_plate"},
+      "place the blue ball on the plate": {"target": "blue_ball", "goal": "place_on_plate"}
+    }
   }
 }

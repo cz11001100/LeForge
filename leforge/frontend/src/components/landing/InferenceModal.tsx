@@ -1,3 +1,4 @@
+import BuiltinSimTaskSelect from "@/components/BuiltinSimTaskSelect";
 import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -148,7 +149,7 @@ const InferenceModal: React.FC<Props> = ({
   // modes are lerobot rollout strategies that write episodes as it drives.
   const [captureMode, setCaptureMode] = useState<CaptureMode>("base");
   const [backend, setBackend] = useState<"hardware" | "sim">("hardware");
-  const [simTarget, setSimTarget] = useState<"grasp the red ball" | "grasp the blue ball">("grasp the red ball");
+  const [simTarget, setSimTarget] = useState("grasp the red ball");
   const [lastRealWorld, setLastRealWorld] = useState<RolloutRealWorld | null>(null);
   const [datasetName, setDatasetName] = useState("");
   const [maxCorrection, setMaxCorrection] = useState(30);
@@ -411,7 +412,7 @@ const InferenceModal: React.FC<Props> = ({
       exposure?: number; gain?: number;
     }> = {};
     for (const [name, dims] of Object.entries(policyConfig.image_features)) {
-      if (backend === "sim") continue;
+      if (backend === "sim" || !robot) continue;
       const binding = cameraBindings[name];
       if (binding == null) continue;
       if (typeof binding === "string") {
@@ -566,15 +567,7 @@ const InferenceModal: React.FC<Props> = ({
                 </div>
                 <div className="space-y-2">
                   <Label className="text-sm font-medium text-slate-700">Simulation target</Label>
-                  <Select value={simTarget} onValueChange={(value) => setSimTarget(value as typeof simTarget)}>
-                    <SelectTrigger className="bg-sky-50 border-sky-300 text-slate-900">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="bg-sky-100 border-sky-300 text-slate-900">
-                      <SelectItem value="grasp the red ball">Grasp red ball</SelectItem>
-                      <SelectItem value="grasp the blue ball">Grasp blue ball</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <BuiltinSimTaskSelect value={simTarget} onChange={setSimTarget} />
                 </div>
               </div>
             ) : !robot ? (

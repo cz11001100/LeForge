@@ -2794,6 +2794,7 @@ print(json.dumps(out))
             "replan_steps": max(1, int(opts.get("replan_steps", 20) or 20)),
             "grasp_assist": bool(opts.get("grasp_assist", False)),
             "variants": str(opts.get("variants") or "none"),
+            "task": str(opts.get("task") or ""),
         }
         started_at = time.time()
 
@@ -2847,6 +2848,9 @@ print(json.dumps(out))
             "ts": results.get("ts"),
             "step": results.get("step"),
             "env": results.get("env"),
+            "task": results.get("task"),
+            "seed": results.get("seed"),
+            "variant_mode": results.get("variant_mode"),
             "n_episodes": overall.get("n_episodes"),
             "n_success": overall.get("n_success"),
             "pc_success": overall.get("pc_success"),

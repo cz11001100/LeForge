@@ -85,9 +85,10 @@ export async function startSimTeleoperation(
   // panel instead of blocking the landing page.
   if (simMode === "leader" && !leaderReady) simMode = "joint_sliders";
   saveSimControlMode(simMode);
-  // Dataset recording reads the global input mode, which must stay one of the
-  // keyboard/leader modes; keep SIM recording usable when no leader is set up.
-  if (globalMode === "leader" && !leaderReady) setTeleopMode("keyboard_joint");
+  // Only slider previews need a separate input for recording.
+  if (simMode === "joint_sliders" && globalMode === "leader" && !leaderReady) {
+    setTeleopMode("keyboard_joint");
+  }
   return startTeleoperation(
     deps,
     {

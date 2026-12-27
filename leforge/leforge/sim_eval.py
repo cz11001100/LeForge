@@ -39,10 +39,13 @@ from pathlib import Path
 
 from .sim_runtime import (
     DEFAULT_ENV_HUB,
+    bin_scene_dir,
     builtin_scene_dir,
     envhub_cli_args,
     ordered_tabletop_cameras,
     resolve_env_path,
+    scene_profile,
+    scene_variants,
 )
 
 logger = logging.getLogger(__name__)
@@ -56,14 +59,33 @@ def available_environments() -> list[dict]:
     repo_root = Path(__file__).resolve().parents[2]
     sim_root = repo_root / "sim"
     builtin = builtin_scene_dir()
+    if builtin is not None:
+        sim_root = builtin.parent
+    bin_scene = bin_scene_dir()
     if sim_root.is_dir():
         for d in sorted(sim_root.iterdir()):
             if not (d.is_dir() and (d / "env.py").is_file()):
                 continue
             if builtin is not None and d.resolve() == builtin.resolve():
                 continue
-            entries.append({"label": f"本地：{d.name}", "value": str(d), "kind": "local"})
+            entries.append({
+                "label": "SO-101 料框" if d == bin_scene else f"本地：{d.name}",
+                "value": str(d), "kind": "local", "robot_tasks": d == bin_scene,
+            })
     entries.append({"label": f"Hub：{DEFAULT_ENV_HUB}", "value": DEFAULT_ENV_HUB, "kind": "hub"})
+    for entry in entries:
+        if entry["kind"] != "hub":
+            try:
+                profile = scene_profile(resolve_env_path(entry["value"]))
+            except ValueError as exc:
+                logger.warning("场景任务配置错误，%s", exc)
+                continue
+            if profile.tasks:
+                entry.update(
+                    tasks=list(profile.tasks),
+                    default_task=profile.default_task,
+                    expert_tasks=list(profile.expert_tasks),
+                )
     return entries
 
 
@@ -121,16 +143,15 @@ def open_scene_in_viewer(value: str | None) -> dict:
     )
     if viewer is None:
         raise ValueError(f"找不到查看器脚本 view_sim.py（在 {matched} 下）")
-    log = open(Path(tempfile.gettempdir()) / "leforge-viewer.log", "ab")
-    subprocess.Popen(
-        [sys.executable, str(viewer), "--scene", str(xml)],
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        env=env,
-        cwd=str(resolved),
-        **_detached_kwargs(),
-    )
-    log.close()
+    with open(Path(tempfile.gettempdir()) / "leforge-viewer.log", "ab") as log:
+        subprocess.Popen(
+            [sys.executable, str(viewer), "--scene", str(xml)],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=env,
+            cwd=str(resolved),
+            **_detached_kwargs(),
+        )
     return {"launched": True, "scene": str(xml)}
 
 
@@ -178,6 +199,9 @@ def _append_action_replay_flags(
     """
     steps = max(1, int(replan_steps or 20))
     ptype = _policy_type(checkpoint_path)
+    if ptype == "tdmpc":
+        config = json.loads((Path(checkpoint_path) / "config.json").read_text(encoding="utf-8"))
+        steps = int(config.get("n_action_steps") or 1)
     if temporal_ensemble is not None:
         if policy_supports_temporal_ensemble(checkpoint_path):
             cmd.append(f"--policy.temporal_ensemble_coeff={temporal_ensemble}")
@@ -202,7 +226,7 @@ def _append_action_replay_flags(
 
 def _make_env_kwargs(checkpoint_path: str, env_hub_path: str) -> dict:
     """Map checkpoint camera names through the shared tabletop scene contract."""
-    if "so101-tabletop-mujoco" not in env_hub_path:
+    if not scene_profile(env_hub_path).tabletop:
         return {}
     config_path = Path(checkpoint_path) / "config.json"
     if not config_path.is_file():
@@ -217,7 +241,16 @@ def _make_env_kwargs(checkpoint_path: str, env_hub_path: str) -> dict:
         if key.startswith("observation.images.")
     ]
     cameras = ordered_tabletop_cameras(names)
-    return {"cameras": cameras} if cameras else {}
+    kwargs = {"cameras": cameras} if cameras else {}
+    if config.get("type") == "tdmpc" and names:
+        # TDMPC's image encoder is built for the training resolution.
+        shapes = [config["input_features"][f"observation.images.{name}"].get("shape") for name in names]
+        if any(shape != shapes[0] for shape in shapes):
+            raise ValueError("TDMPC 仿真相机需要相同的训练分辨率")
+        if shapes[0] and len(shapes[0]) == 3:
+            _, height, width = shapes[0]
+            kwargs.update(observation_height=height, observation_width=width)
+    return kwargs
 
 
 def _ball_centers_px(rgb) -> dict:
@@ -327,8 +360,10 @@ def diagnose_recordings(run_dir: Path, checkpoint_path: str) -> dict:
     try:
         from safetensors.torch import load_file
 
-        stats = load_file(
-            str(Path(checkpoint_path) / "policy_preprocessor_step_3_normalizer_processor.safetensors")
+        # Feature ACT uses calibrated RGB localisation and has no image normalizer.
+        checkpoint = Path(checkpoint_path)
+        stats = {} if (checkpoint / "grasp_act.json").is_file() else load_file(
+            str(checkpoint / "policy_preprocessor_step_3_normalizer_processor.safetensors")
         )
         gap = {}
         for cam, arrs in frames.items():
@@ -526,16 +561,17 @@ def _safe_batch_size(requested: int, per_env_gb: float, reserve_gb: float = 5.0)
     return max(1, min(requested, int(budget // per_env_gb)))
 
 
-def _load_variants(scene: Path) -> dict | None:
-    """Scene variants (train/holdout) declared next to the scene's env.py."""
-    spec = scene / "variants.json"
-    if not spec.is_file():
-        return None
-    try:
-        data = json.loads(spec.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"variants.json 解析失败：{exc}") from exc
-    return data if isinstance(data, dict) else None
+def _aggregate_variants(entries: list[dict]) -> dict:
+    totals = [entry["result"].get("overall") or {} for entry in entries]
+    count = sum(int(t.get("n_episodes") or 0) for t in totals)
+    successes = sum(int(t.get("n_success") or 0) for t in totals)
+    reward = sum(float(t.get("avg_max_reward") or 0) * int(t.get("n_episodes") or 0) for t in totals)
+    return {
+        "n_episodes": count,
+        "n_success": successes,
+        "pc_success": 100.0 * successes / count if count else 0.0,
+        "avg_max_reward": reward / count if count else 0.0,
+    }
 
 
 def run_sim_eval(
@@ -554,6 +590,7 @@ def run_sim_eval(
     cancel_event=None,
     env_extra: dict | None = None,
     variants: str = "none",
+    task: str = "",
     job_dir: str | Path | None = None,
 ) -> dict:
     """Run closed-loop SimRobot evaluation; results and videos land under ``run_dir``.
@@ -567,23 +604,25 @@ def run_sim_eval(
     log_path = run_dir / "log.txt"
     env_hub_path = resolve_env_path(env_hub_path)
 
+    profile = scene_profile(env_hub_path)
+    env_extra = dict(env_extra or {})
+    if profile.tabletop and env_extra.pop("grasp_assist", grasp_assist) != grasp_assist:
+        raise ValueError("抓取辅助设置不一致，请使用评测的 grasp_assist 开关")
+    instruction = task.strip() or env_extra.get("instruction") or profile.default_task
+    if profile.tasks and instruction not in profile.tasks:
+        raise ValueError(f"该场景没有任务 {instruction!r}，可选任务 {list(profile.tasks)}")
+    if instruction:
+        env_extra["instruction"] = instruction
     variant_mode = (variants or "none").strip().lower()
+    run_config = {"task": instruction, "seed": seed, "variant_mode": variant_mode}
     if variant_mode != "none":
-        if variant_mode not in ("all", "train", "holdout"):
-            raise ValueError("variants 必须是 none/all/train/holdout")
-        spec = _load_variants(Path(env_hub_path))
-        if not spec:
-            raise ValueError(f"场景缺少 variants.json：{env_hub_path}")
-        entries: list[dict] = []
-        for split in ("train", "holdout"):
-            if variant_mode in (split, "all"):
-                for item in spec.get(split) or []:
-                    entries.append({"split": split, **item})
-        if not entries:
-            raise ValueError(f"variants.json 中没有 {variant_mode} 变体")
+        entries = scene_variants(Path(env_hub_path), variant_mode)
         sub: list[dict] = []
         for item in entries:
-            name = str(item.get("name") or item["split"])
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            name = item["name"]
+            randomize = {**(env_extra.get("randomize") or {}), **item.get("randomize", {})}
             result = run_sim_eval(
                 checkpoint_path=checkpoint_path,
                 run_dir=str(run_dir / name),
@@ -597,27 +636,23 @@ def run_sim_eval(
                 replan_steps=replan_steps,
                 grasp_assist=grasp_assist,
                 cancel_event=cancel_event,
-                env_extra={"randomize": item.get("randomize") or {}},
+                env_extra={**env_extra, "randomize": randomize},
                 job_dir=job_dir,
             )
             sub.append({"name": name, "split": item["split"], "result": result})
         if cancel_event is not None and cancel_event.is_set():
             return {"cancelled": True, "exit_code": 130, "run_dir": run_dir.relative_to(job_dir).as_posix()}
         ok = all(entry["result"].get("success") for entry in sub)
-        totals = [(entry["result"].get("overall") or {}) for entry in sub]
-        total_eps = sum(int(t.get("n_episodes") or 0) for t in totals)
-        total_succ = sum(int(t.get("n_success") or 0) for t in totals)
-        rewards = [float(t.get("avg_max_reward") or 0.0) for t in totals]
-        overall = {
-            "n_episodes": total_eps,
-            "n_success": total_succ,
-            "pc_success": 100.0 * total_succ / total_eps if total_eps else 0.0,
-            "avg_max_reward": sum(rewards) / len(rewards) if rewards else 0.0,
+        by_split = {
+            split: _aggregate_variants([entry for entry in sub if entry["split"] == split])
+            for split in sorted({entry["split"] for entry in sub})
         }
         return {
+            **run_config,
             "success": ok,
             "exit_code": 0 if ok else 1,
-            "overall": overall,
+            "overall": _aggregate_variants(sub),
+            "by_split": by_split,
             "variants": sub,
             "grasp_assist": grasp_assist,
             "ranking_eligible": not grasp_assist,
@@ -628,7 +663,7 @@ def run_sim_eval(
     steps = int(max_episode_steps or 400)
     buffer_gb, n_cams = _recording_footprint(checkpoint_path, steps)
     peak_gb = buffer_gb * 2
-    is_tabletop = "so101-tabletop-mujoco" in env_hub_path
+    is_tabletop = profile.tabletop
     notes = ""
     env_kwargs = _make_env_kwargs(checkpoint_path, env_hub_path)
     if max_episode_steps and is_tabletop:
@@ -786,6 +821,12 @@ def run_sim_eval(
             "gripper_ball_max_force_n",
             "gripper_action_min",
             "max_lift_m",
+            "bilateral_grip",
+            "grasp_stable_steps",
+            "grasp_max_stable_steps",
+            "stable_grasp",
+            "ball_state_corrections",
+            "placement_stable_steps",
             "grasp_assist_used",
             "grasp_assist_attached",
             "grasp_assist_steps",
@@ -798,8 +839,8 @@ def run_sim_eval(
             **{key: [] for key in grasp_keys},
         }
         grasp_rows: list[dict[str, float]] = []
-        for task in info.get("per_task") or []:
-            for row in (task.get("metrics") or {}).get("env_metrics") or []:
+        for task_info in info.get("per_task") or []:
+            for row in (task_info.get("metrics") or {}).get("env_metrics") or []:
                 if not isinstance(row, dict):
                     continue
                 for key in collected:
@@ -807,7 +848,7 @@ def run_sim_eval(
                     if isinstance(value, (int, float)):
                         collected[key].append(float(value))
                 if any(key in row for key in grasp_keys):
-                    grasp_rows.append({key: float(row.get(key, 0.0) or 0.0) for key in grasp_keys})
+                    grasp_rows.append({key: float(row.get(key, 0.0) or 0.0) for key in grasp_keys if key in row})
         precision = {
             "gripper_ball_min_distance_m": 6,
             "gripper_ball_max_force_n": 3,
@@ -826,17 +867,21 @@ def run_sim_eval(
             "lifted": 0,
         }
         for row in grasp_rows:
-            if row["max_lift_m"] >= 0.05:
+            # New lift scenes report the sustained pinch separately. Retain
+            # the height diagnostic for old scenes and placement tasks.
+            peak = row.get("max_lift_m", 0.0)
+            if row.get("stable_grasp", peak >= 0.05):
                 grasp_summary["lifted"] += 1
-            elif row["gripper_ball_contact_steps"] <= 0:
+            elif row.get("gripper_ball_contact_steps", 0.0) <= 0:
                 grasp_summary["no_contact"] += 1
-            elif row["max_lift_m"] >= 0.01:
+            elif peak >= 0.01:
                 grasp_summary["slipped"] += 1
             else:
                 grasp_summary["contact_no_lift"] += 1
         overall = dict(info.get("overall") or {})
         overall["env_metrics"] = env_metrics
         return {
+            **run_config,
             "success": True,
             "exit_code": 0,
             "overall": overall,

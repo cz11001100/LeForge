@@ -183,7 +183,7 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
 
   const persistSimMode = useCallback((next: SimControlMode) => {
     saveSimControlMode(next);
-    if (next !== "joint_sliders") setTeleopMode(next);
+    if (next !== "joint_sliders" && next !== "sim_expert") setTeleopMode(next);
   }, []);
 
   const handleSimModeChange = useCallback(
@@ -533,7 +533,6 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
                     <SelectItem value="leader">{TELEOP_MODE_LABELS.leader}</SelectItem>
                     <SelectItem value="keyboard_joint">{TELEOP_MODE_LABELS.keyboard_joint}</SelectItem>
                     <SelectItem value="keyboard_ee">{TELEOP_MODE_LABELS.keyboard_ee}</SelectItem>
-                    <SelectItem value="sim_expert">{TELEOP_MODE_LABELS.sim_expert}</SelectItem>
                   </SelectContent>
                 </Select>
               )}

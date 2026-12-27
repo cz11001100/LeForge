@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from collections.abc import Iterator
@@ -55,10 +56,8 @@ def looks_like_zarr(path: str | Path) -> bool:
 
 def _arrays(root: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    try:
+    with contextlib.suppress(Exception):
         root.visititems(lambda name, obj: out.__setitem__(name, obj) if hasattr(obj, "shape") else None)
-    except Exception:
-        pass
     return out
 
 
@@ -201,6 +200,7 @@ def iter_episodes(
     *,
     mapping_state_key: str | None = None,
     mapping_action_key: str | None = None,
+    image_keys: dict[str, str] | None = None,
 ) -> Iterator[Episode]:
     zarr = _zarr()
     root = zarr.open_group(str(Path(path).expanduser()), mode="r")
@@ -214,7 +214,15 @@ def iter_episodes(
     total = int(action_arr.shape[0])
     bounds = _episode_bounds(root, total)
     cameras = _camera_arrays(root)
-    camera_names = _camera_names(sorted(cameras, key=natural_key))
+    sources = sorted(cameras, key=natural_key)
+    if image_keys:
+        missing = set(image_keys) - set(sources)
+        if missing:
+            raise KeyError(f"Zarr 图像字段不存在 {sorted(missing)}，可用字段 {sources}")
+        sources = list(image_keys)
+        camera_names = list(image_keys.values())
+    else:
+        camera_names = _camera_names(sources)
     tasks = _tasks(root, bounds)
     fps = _fps(root)
 
@@ -224,7 +232,7 @@ def iter_episodes(
         action = action.reshape(action.shape[0], -1)
         state = state.reshape(state.shape[0], -1)
         images: dict[str, list[np.ndarray]] = {}
-        for camera, source in zip(camera_names, sorted(cameras, key=natural_key), strict=False):
+        for camera, source in zip(camera_names, sources, strict=True):
             slice_ = np.asarray(cameras[source][start:end])
             images[camera] = [to_rgb_uint8(row) for row in slice_]
         yield Episode(

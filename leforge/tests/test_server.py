@@ -29,6 +29,7 @@ REQUIRED_PATHS = {
     "/move-arm",
     "/stop-teleoperation",
     "/teleoperation-status",
+    "/set-teleop-mode",
     "/teleoperation-camera-feed/{cam_key}",
     "/reset-teleoperation",
     "/inference-reset",
@@ -58,7 +59,8 @@ REQUIRED_PATHS = {
 def test_app_exposes_required_endpoints() -> None:
     from leforge.server import app
 
-    paths = {route.path for route in app.routes}
+    # FastAPI can keep an included router as a container without its own path.
+    paths = {route.path for route in app.routes if hasattr(route, "path")}
     missing = REQUIRED_PATHS - paths
     assert not missing, f"missing routes: {missing}"
 

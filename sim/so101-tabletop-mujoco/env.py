@@ -20,9 +20,8 @@ attached at the scene's ``so101_mount`` site. Objects, lights, cameras and physi
 
 State and actions use the units of LeRobot's ``so101_follower`` with ``use_degrees=True``: degrees
 for the arm joints and 0-100 for the gripper. Actions are absolute joint position targets at 30 fps.
-The task is ``grasp the red ball`` or ``grasp the blue ball``: reward is 1.0 when the target ball's
-center rises 5 cm above its reset height, the episode terminates on success and is truncated after
-``episode_length`` steps. A static 10 cm plate sits on the table as a distractor.
+The layout maps instructions to lift or placement goals. Reward is 1.0 on success.
+Episodes terminate on success and truncate after ``episode_length`` steps.
 """
 
 import copy
@@ -32,7 +31,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import gymnasium as gym
 import mujoco
@@ -74,8 +73,12 @@ TARGET_BALLS = {
     "grasp the red ball": "red_ball",
     "grasp the blue ball": "blue_ball",
 }
-# A ball counts as grasped once its center rises this far above its reset height.
+# Require a sustained, loaded pinch after the arm has stopped lifting.
 LIFT_SUCCESS = 0.05
+GRASP_HOLD_SECONDS = 1.5
+GRASP_MAX_SPEED = 0.02  # m/s
+PLACE_HOLD_STEPS = 5
+PLACE_MAX_SPEED = 0.02  # m/s
 # Opt-in grasp-assist thresholds in real-robot gripper units (0=closed, 100=open).
 GRASP_ASSIST_DISTANCE = 0.026
 GRASP_ASSIST_RELEASE = 60.0
@@ -91,7 +94,6 @@ MAX_BALL_ANGULAR = 30.0
 # +y forward. MuJoCo: X = y + BASE_FRONT_X, Y = -x + BASE_RIGHT_Y.
 BASE_FRONT_X = 0.083
 BASE_RIGHT_Y = -0.0555
-BALL_RADIUS = 0.02
 
 
 def user_cm_to_mj(x_cm: float, y_cm: float) -> tuple[float, float]:
@@ -118,9 +120,30 @@ def repo_root() -> Path:
     return Path(snapshot_download(REPO_ID, revision=revision))
 
 
-def build_model(scene: Path, root: Path) -> mujoco.MjModel:
+def build_model(scene: Path, root: Path, layout: Mapping | None = None) -> mujoco.MjModel:
     """Compile the scene with the Menagerie arm attached at its mount site."""
     spec = mujoco.MjSpec.from_file(str(scene))
+    # MuJoCo derives collision bounds, body inertia and the free-joint
+    # reference poses at compile time. Editing geom_size afterwards leaves
+    # those quantities at the XML values and the ball sinks into the table.
+    balls = (load_layout(scene) if layout is None else layout).get("balls") or {}
+    if "radius_cm" in balls or "mass_kg" in balls:
+        for name in BALL_BODIES:
+            body = spec.body(name)
+            if body is None or len(body.geoms) != 1 or body.geoms[0].type != mujoco.mjtGeom.mjGEOM_SPHERE:
+                raise ValueError(f"layout.balls requires a single sphere on {name!r}")
+            sphere = body.geoms[0]
+            if "radius_cm" in balls:
+                radius = float(balls["radius_cm"]) / 100.0
+                if not np.isfinite(radius) or radius <= 0:
+                    raise ValueError("layout.balls.radius_cm must be positive")
+                sphere.size[0] = radius
+                body.pos[2] = radius
+            if "mass_kg" in balls:
+                mass = float(balls["mass_kg"])
+                if not np.isfinite(mass) or mass <= 0:
+                    raise ValueError("layout.balls.mass_kg must be positive")
+                sphere.mass = mass
     arm = mujoco.MjSpec.from_file(str(root / MENAGERIE_MODEL / "so101.xml"))
     for material in arm.materials:
         if not material.name.startswith("sts3215"):
@@ -190,19 +213,19 @@ class _World:
     ):
         self.layout = load_layout(scene)
         self.camera_hflip: dict[str, bool] = {}
-        self.model = build_model(scene, root)
+        self.model = build_model(scene, root, self.layout)
         # Layout values default to the MJCF/constants until _apply_layout runs below.
         self.joint_offsets = np.zeros(len(JOINTS))
-        self.ball_radius = BALL_RADIUS
         # The control period must be a whole number of physics steps.
         self.substeps = max(1, round(1 / (fps * self.model.opt.timestep)))
         self.model.opt.timestep = 1 / (fps * self.substeps)
         self.data = mujoco.MjData(self.model)
-        self.renderer = mujoco.Renderer(self.model, height, width)
         self.qadr = np.array([self.model.joint(name).qposadr[0] for name in JOINTS])
         self.ball_bodies = {
             name: self._id(mujoco.mjtObj.mjOBJ_BODY, name, "the task") for name in BALL_BODIES
         }
+        first_geom = self.model.body_geomadr[self.ball_bodies[BALL_BODIES[0]]]
+        self.ball_radius = float(self.model.geom_size[first_geom, 0])
         self.actuators = np.array([self.model.actuator(name).id for name in JOINTS])
         self._apply_layout()
         self.lo, self.hi = self.model.actuator_ctrlrange[self.actuators].T.copy()
@@ -221,6 +244,7 @@ class _World:
             "ball_spacing",
             "lighting",
             "materials",
+            "textures",
             "ball_physics",
             "camera_noise",
         }
@@ -253,7 +277,17 @@ class _World:
             if mid < 0:
                 raise ValueError(f"Unknown material {name!r} in randomize.materials")
         self.mat_rgba0 = self.model.mat_rgba.copy()
+        self.texture_choices = {}
+        for material, choices in (randomize.get("textures") or {}).items():
+            mid = self._id(mujoco.mjtObj.mjOBJ_MATERIAL, material, "randomize.textures")
+            if not isinstance(choices, list) or not choices:
+                raise ValueError(f"randomize.textures.{material} needs a nonempty list of texture names or null")
+            self.texture_choices[mid] = [
+                -1 if name is None else self._id(mujoco.mjtObj.mjOBJ_TEXTURE, name, "randomize.textures")
+                for name in choices
+            ]
         self.mass0 = self.model.body_mass.copy()
+        self.inertia0 = self.model.body_inertia.copy()
         self.friction0 = self.model.geom_friction.copy()
         self.ball_geoms = [
             g for g in range(self.model.ngeom) if self.model.geom_bodyid[g] in set(self.ball_bodies.values())
@@ -271,18 +305,17 @@ class _World:
             for body in range(1, self.model.nbody)
             if self._free_qadr(body) is not None and body not in randomized
         ]
+        self.renderer = None
+        self.render_size = height, width
 
     def _apply_layout(self) -> None:
-        """Apply layout.json on top of the compiled model (cameras, balls, limits, offsets)."""
+        """Apply layout.json on top of the compiled model (cameras, limits, offsets)."""
         layout = self.layout or {}
         model = self.model
         offsets = (layout.get("arm") or {}).get("joint_offsets_deg") or (0.0,) * len(JOINTS)
         self.joint_offsets = np.asarray(offsets, dtype=np.float64)[: len(JOINTS)]
         if self.joint_offsets.shape != (len(JOINTS),):
             raise ValueError(f"layout arm.joint_offsets_deg needs {len(JOINTS)} values, got {offsets}")
-        balls = layout.get("balls") or {}
-        if "radius_cm" in balls:
-            self.ball_radius = float(balls["radius_cm"]) / 100.0
         self.camera_hflip = {}
         for name, cfg in (layout.get("cameras") or {}).items():
             camera = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, name)
@@ -295,16 +328,6 @@ class _World:
                 model.cam_quat[camera] = cfg["quat"]
             if "fovy" in cfg:
                 model.cam_fovy[camera] = float(cfg["fovy"])
-        if balls:
-            mass = float(balls.get("mass_kg") or 0.0)
-            for body in self.ball_bodies.values():
-                for geom in np.flatnonzero(model.geom_bodyid == body):
-                    model.geom_size[geom, 0] = self.ball_radius
-                if mass > 0:
-                    model.body_mass[body] = mass
-                qadr = self._free_qadr(body)
-                if qadr is not None:
-                    model.qpos0[qadr + 2] = self.ball_radius
         for joint, (low, high) in ((layout.get("arm") or {}).get("limits_deg") or {}).items():
             if joint not in JOINTS[:5]:
                 continue  # the gripper is 0-100, not radians; its range stays in the MJCF
@@ -366,43 +389,39 @@ class _World:
 
         x0, x1 = sorted(self.ball_workspace["x"])
         y0, y1 = sorted(self.ball_workspace["y"])
-        placed: list[tuple[float, float]] = []
-        for name in BALL_BODIES:
-            body = self.ball_bodies[name]
-            qadr = self._free_qadr(body)
-            if qadr is None:
-                raise ValueError(f"Ball {name!r} must have a freejoint")
-            for _ in range(300):
-                x_cm = rng.uniform(x0, x1)
-                y_cm = rng.uniform(y0, y1)
-
-                blocked = False
-                for keep in self.ball_keepouts:
-                    kx0, kx1 = sorted(keep["x"])
-                    ky0, ky1 = sorted(keep["y"])
-                    margin = float(keep.get("margin", 0.0))
-                    if kx0 - margin <= x_cm <= kx1 + margin and ky0 - margin <= y_cm <= ky1 + margin:
-                        blocked = True
+        # In narrow workspaces (near_plate), a valid first draw can make
+        # every second draw impossible. Resample the pair, keeping the same
+        # bounds, keep-outs and separation. Only commit a complete placement.
+        for _ in range(32):
+            placed: list[tuple[float, float]] = []
+            for _name in BALL_BODIES:
+                for _ in range(300):
+                    x_cm = rng.uniform(x0, x1)
+                    y_cm = rng.uniform(y0, y1)
+                    if any(
+                        min(k["x"]) - k.get("margin", 0.0) <= x_cm <= max(k["x"]) + k.get("margin", 0.0)
+                        and min(k["y"]) - k.get("margin", 0.0) <= y_cm <= max(k["y"]) + k.get("margin", 0.0)
+                        for k in self.ball_keepouts
+                    ):
+                        continue
+                    x, y = user_cm_to_mj(x_cm, y_cm)
+                    if all((x - px) ** 2 + (y - py) ** 2 >= self.ball_spacing**2 for px, py in placed):
+                        placed.append((x, y))
                         break
-                if blocked:
-                    continue
-
-                x_mj, y_mj = user_cm_to_mj(x_cm, y_cm)
-                if any(
-                    (x_mj - px) ** 2 + (y_mj - py) ** 2 < self.ball_spacing**2
-                    for px, py in placed
-                ):
-                    continue
-
-                self.data.qpos[qadr : qadr + 3] = [x_mj, y_mj, self.ball_radius]
-                self.data.qpos[qadr + 3 : qadr + 7] = [1.0, 0.0, 0.0, 0.0]
-                placed.append((x_mj, y_mj))
+                else:
+                    break
+            if len(placed) == len(BALL_BODIES):
+                for name, (x, y) in zip(BALL_BODIES, placed, strict=True):
+                    qadr = self._free_qadr(self.ball_bodies[name])
+                    if qadr is None:
+                        raise ValueError(f"Ball {name!r} must have a freejoint")
+                    self.data.qpos[qadr : qadr + 7] = [x, y, self.ball_radius, 1.0, 0.0, 0.0, 0.0]
+                return
+            if not placed:
                 break
-            else:
-                raise ValueError(
-                    f"Could not place ball {name!r} in workspace {self.ball_workspace} "
-                    f"without hitting a keep-out or another ball"
-                )
+        raise ValueError(
+            f"Could not place balls in workspace {self.ball_workspace} without hitting a keep-out or another ball"
+        )
 
     def reset(self, rng: np.random.Generator, initial_joints: np.ndarray) -> None:
         """Restore the XML state, then apply seeded joint, body, camera and ball offsets."""
@@ -447,7 +466,8 @@ class _World:
             if adr is None or pose is None:
                 continue
             data.qpos[adr : adr + 7] = pose
-            data.qvel[adr : adr + 6] = 0.0
+            dof = model.body_dofadr[body]
+            data.qvel[dof : dof + 6] = 0.0
         mujoco.mj_forward(model, data)
 
     def _place(self, noise: _BodyNoise, rng: np.random.Generator) -> None:
@@ -501,6 +521,7 @@ class _World:
         model.light_diffuse[:] = self.light_diffuse0
         model.mat_rgba[:] = self.mat_rgba0
         model.body_mass[:] = self.mass0
+        model.body_inertia[:] = self.inertia0
         model.geom_friction[:] = self.friction0
         self._cam_gain = 1.0
         self._cam_sigma = 0.0
@@ -524,9 +545,14 @@ class _World:
             model.mat_rgba[mid, :3] = rgb
         if self.ball_physics:
             mass_mul = self._sample(rng, self.ball_physics.get("mass"), 1.0)
-            if mass_mul and mass_mul > 0 and mass_mul != 1.0:
+            if "mass" in self.ball_physics:
+                if not np.isfinite(mass_mul) or mass_mul <= 0:
+                    raise ValueError("randomize.ball_physics.mass must be positive")
                 for body in self.ball_bodies.values():
                     model.body_mass[body] *= mass_mul
+                    model.body_inertia[body] *= mass_mul
+                # mj_setConst uses its data as scratch. Keep the sampled qpos intact.
+                mujoco.mj_setConst(model, mujoco.MjData(model))
             fric_mul = self._sample(rng, self.ball_physics.get("friction"), 1.0)
             if fric_mul and fric_mul > 0 and fric_mul != 1.0:
                 for gid in self.ball_geoms:
@@ -535,8 +561,12 @@ class _World:
             self._cam_gain = self._sample(rng, self.camera_noise.get("gain"), 1.0)
             self._cam_sigma = self._sample(rng, self.camera_noise.get("sigma"), 0.0)
             self._noise_rng = np.random.default_rng(int(rng.integers(0, 2**31 - 1)))
+        for mid, choices in self.texture_choices.items():
+            model.mat_texid[mid, mujoco.mjtTextureRole.mjTEXROLE_RGB] = rng.choice(choices)
 
     def render(self, camera: str) -> np.ndarray:
+        if self.renderer is None:
+            self.renderer = mujoco.Renderer(self.model, *self.render_size)
         self.renderer.update_scene(self.data, camera=camera)
         img = self.renderer.render().copy()
         if self._cam_gain != 1.0 or self._cam_sigma > 0:
@@ -552,7 +582,7 @@ class _World:
 class SO101Env(gym.Env):
     """SO-101 joint position control in an MJCF scene, observed through the scene's named cameras."""
 
-    metadata = {"render_modes": ["rgb_array"], "render_fps": 30}
+    metadata: ClassVar[dict[str, Any]] = {"render_modes": ["rgb_array"], "render_fps": 30}
 
     def __init__(
         self,
@@ -568,6 +598,8 @@ class SO101Env(gym.Env):
         camera_fovy: Mapping[str, float] | None = None,
         action_smooth: float = 0.0,
         grasp_assist: bool = False,
+        grasp_hold_seconds: float = GRASP_HOLD_SECONDS,
+        instruction_choices: Sequence[str] | None = None,
     ):
         super().__init__()
         # None: the repository's tabletop scene, located on first use.
@@ -576,13 +608,28 @@ class SO101Env(gym.Env):
         self.layout = load_layout(self.scene or (repo_root() / SCENE_FILE))
         self.task = "so101_tabletop"
         self.fps = fps
+        if not np.isfinite(grasp_hold_seconds) or grasp_hold_seconds < GRASP_HOLD_SECONDS:
+            raise ValueError(f"grasp_hold_seconds must be at least {GRASP_HOLD_SECONDS}")
+        self.grasp_hold_steps = int(np.ceil(fps * grasp_hold_seconds))
         self._max_episode_steps = episode_length
         self._steps = 0
         self.height = observation_height
         self.width = observation_width
         # Observation key -> MJCF camera name.
-        self.cameras = dict(cameras or {"up": "top", "side": "front", "wrist": "wrist_cam"})
-        self.instruction = instruction or (self.layout.get("task") or {}).get("instruction")
+        self.cameras = dict({"up": "top", "side": "front", "wrist": "wrist_cam"} if cameras is None else cameras)
+        task = self.layout.get("task") or {}
+        self.instruction = instruction or task.get("instruction")
+        self.goals = task.get("goals", {
+            text: {"target": name, "goal": "lift"} for text, name in TARGET_BALLS.items()
+        })
+        # Optional task token for policies without a language encoder. No object state.
+        self.instruction_choices = tuple(instruction_choices or ())
+        if instruction_choices is not None and (
+            self.instruction not in self.instruction_choices
+            or len(set(self.instruction_choices)) != len(self.instruction_choices)
+            or not set(self.instruction_choices).issubset(self.goals)
+        ):
+            raise ValueError("Expected distinct scene instructions including the active task")
         if initial_joints is None:
             initial_joints = (self.layout.get("arm") or {}).get("home_deg", HOME)
         self.initial_joints = np.asarray(initial_joints, dtype=np.float32)
@@ -597,11 +644,7 @@ class SO101Env(gym.Env):
         if "spacing_m" in balls:
             base_randomize["ball_spacing"] = balls["spacing_m"]
         base_randomize.update(self.layout.get("randomize") or {})
-        if randomize is None:
-            randomize = base_randomize
-        else:
-            randomize = {**base_randomize, **randomize}
-        self.randomize = dict(randomize)
+        self.randomize = {**base_randomize, **(randomize or {})}
         # MJCF camera name -> vertical field of view in degrees, e.g. to widen the arm's wrist_cam.
         self.camera_fovy = dict(camera_fovy or {})
         # Exponential low-pass on joint targets (0 = off). Trades a little lag
@@ -639,6 +682,10 @@ class SO101Env(gym.Env):
                 "pixels": spaces.Dict(dict.fromkeys(self.cameras, image)),
             }
         )
+        if self.instruction_choices:
+            self.observation_space["environment_state"] = spaces.Box(
+                0.0, 1.0, (len(self.instruction_choices),), np.float32
+            )
         self.action_space = spaces.Box(-360.0, 360.0, (len(JOINTS),), np.float32)
 
     @property
@@ -706,6 +753,7 @@ class SO101Env(gym.Env):
                     )
             self._metric_cache = True
         force = np.zeros(6, dtype=np.float64)
+        touched_other_ball = False
         for ci in range(data.ncon):
             con = data.contact[ci]
             g1, g2 = int(con.geom1), int(con.geom2)
@@ -714,10 +762,13 @@ class SO101Env(gym.Env):
                 continue
             other = g2 if hit1 else g1
             if other in self._ball_geoms:
+                if other not in self._ball_geoms_by_body[self._target_ball]:
+                    touched_other_ball = True
                 continue  # contacting the balls is the task, not a collision
             mujoco.mj_contactForce(model, data, ci, force)
             if abs(float(force[0])) > 1.0:
                 self._collisions += 1
+        self._other_ball_contact_steps += int(touched_other_ball)
         for adr, lo, hi in self._joint_limits:
             q = float(data.qpos[adr])
             if q - lo < np.radians(2.0) or hi - q < np.radians(2.0):
@@ -752,6 +803,7 @@ class SO101Env(gym.Env):
         self._gripper_action_min = min(self._gripper_action_min, float(gripper_action))
 
         contact_count = 0
+        loaded_jaws = set()
         max_force = 0.0
         force = np.zeros(6, dtype=np.float64)
         for ci in range(data.ncon):
@@ -764,7 +816,13 @@ class SO101Env(gym.Env):
                 continue
             contact_count += 1
             mujoco.mj_contactForce(model, data, ci, force)
+            jaw = g2 if g1 in ball_geoms else g1
+            if jaw in self._grasp_geoms and force[0] > 0:
+                loaded_jaws.add(int(model.geom_bodyid[jaw]))
             max_force = max(max_force, abs(float(force[0])))
+        # Many collision geometries belong to the same finger. Count bodies,
+        # so even multiple contacts on one side never qualify as a pinch.
+        self._bilateral_grip = len(loaded_jaws) == 2
         closing = self._prev_gripper_action is not None and gripper_action < self._prev_gripper_action - 0.05
         self._prev_gripper_action = float(gripper_action)
         if contact_count:
@@ -802,7 +860,8 @@ class SO101Env(gym.Env):
             ball_quat = np.empty(4, dtype=np.float64)
             mujoco.mju_mulQuat(ball_quat, site_quat, self._grasp_assist_rel_quat)
             data.qpos[qadr + 3 : qadr + 7] = ball_quat
-            data.qvel[qadr : qadr + 6] = 0.0
+            dof = model.body_dofadr[body]
+            data.qvel[dof : dof + 6] = 0.0
             self._grasp_assist_steps += 1
             mujoco.mj_forward(model, data)
             return
@@ -833,8 +892,9 @@ class SO101Env(gym.Env):
             adr = world._free_qadr(body)
             if adr is None:
                 continue
-            v = world.data.qvel[adr : adr + 3]
-            w = world.data.qvel[adr + 3 : adr + 6]
+            dof = world.model.body_dofadr[body]
+            v = world.data.qvel[dof : dof + 3]
+            w = world.data.qvel[dof + 3 : dof + 6]
             q = world.data.qpos[adr : adr + 7]
             pose_bad = (
                 not np.isfinite(q).all()
@@ -846,28 +906,38 @@ class SO101Env(gym.Env):
             if not (np.isfinite(v).all() and np.isfinite(w).all()) or pose_bad:
                 pose = world.ball_respawn_qpos.get(name)
                 if pose is not None:
+                    self._ball_corrections += 1
                     world.data.qpos[adr : adr + 7] = pose
-                    world.data.qvel[adr : adr + 6] = 0.0
+                    world.data.qvel[dof : dof + 6] = 0.0
                     restored = True
                 continue
             speed = float(np.linalg.norm(v))
             if speed > MAX_BALL_SPEED:
-                world.data.qvel[adr : adr + 3] = v * (MAX_BALL_SPEED / speed)
+                self._ball_corrections += 1
+                v[:] *= MAX_BALL_SPEED / speed
             rate = float(np.linalg.norm(w))
             if rate > MAX_BALL_ANGULAR:
-                world.data.qvel[adr + 3 : adr + 6] = w * (MAX_BALL_ANGULAR / rate)
+                self._ball_corrections += 1
+                w[:] *= MAX_BALL_ANGULAR / rate
         if restored:
             mujoco.mj_forward(world.model, world.data)
 
     def _obs(self, world: _World) -> dict[str, Any]:
-        return {
+        obs = {
             "agent_pos": world.joint_state(),
             "pixels": {key: world.render(camera) for key, camera in self.cameras.items()},
         }
+        if self.instruction_choices:
+            obs["environment_state"] = np.asarray(
+                [task == self.instruction for task in self.instruction_choices], dtype=np.float32
+            )
+        return obs
 
     def reset_balls(self) -> None:
         """Restore the task balls to this episode's starting poses (no arm reset)."""
         self._ensure_world().reset_balls()
+        self._grasp_steps = 0
+        self._ball_corrections += 1
 
     def reset(self, seed: int | None = None, **kwargs) -> tuple[dict[str, Any], dict[str, Any]]:
         """Restore the scene's XML state and apply the seeded randomization."""
@@ -877,12 +947,25 @@ class SO101Env(gym.Env):
         world.reset(self.np_random, self.initial_joints)
 
         task = self.instruction if self.instruction is not None else world.instruction
-        if task not in TARGET_BALLS:
-            raise ValueError(f"Unknown task {task!r}; expected one of {sorted(TARGET_BALLS)}")
-        self._target_ball = TARGET_BALLS[task]
+        if task not in self.goals:
+            raise ValueError(f"Unknown task {task!r}; expected one of {sorted(self.goals)}")
+        self._goal = self.goals[task]["goal"]
+        self._target_ball = self.goals[task]["target"]
+        if self._goal not in ("lift", "place_on_plate", "place_in_bin") or self._target_ball not in world.ball_bodies:
+            raise ValueError(f"Invalid task definition for {task!r}: {self.goals[task]}")
+        self._placement_steps = 0
+        self._grasp_steps = 0
+        self._max_grasp_steps = 0
+        self._ball_corrections = 0
+        if self._goal == "place_on_plate":
+            self._plate = world._id(mujoco.mjtObj.mjOBJ_BODY, "plate", "place_on_plate")
+        if self._goal == "place_in_bin":
+            self._bin_floor = world._id(mujoco.mjtObj.mjOBJ_GEOM, "bin_floor", "place_in_bin")
+            self._bin_interior = world._id(mujoco.mjtObj.mjOBJ_SITE, "bin_interior", "place_in_bin")
         self._ball_z0 = world.ball_height(self._target_ball)
         self._steps = 0
         self._collisions = 0
+        self._other_ball_contact_steps = 0
         self._limit_violations = 0
         self._prev_gripper_action = None
         self._gripper_ball_min_distance = float("inf")
@@ -913,6 +996,56 @@ class SO101Env(gym.Env):
             "ball_positions_cm": ball_positions_cm,
         }
 
+    def _goal_reached(self, world: _World, lift: float) -> bool:
+        if self._goal == "lift":
+            if self.grasp_assist:
+                # Preserve the opt-in demo's separate, non-rankable score.
+                return bool(lift >= LIFT_SUCCESS)
+            dof = world.model.body_dofadr[world.ball_bodies[self._target_ball]]
+            stable = (
+                self._bilateral_grip
+                and lift >= LIFT_SUCCESS
+                and not self._grasp_assist_used
+                and self._ball_corrections == 0
+                and np.linalg.norm(world.data.qvel[dof : dof + 3]) <= GRASP_MAX_SPEED
+            )
+            self._grasp_steps = self._grasp_steps + 1 if stable else 0
+            self._max_grasp_steps = max(self._max_grasp_steps, self._grasp_steps)
+            return self._grasp_steps >= self.grasp_hold_steps
+        # A place requires a prior lift, release, and sustained, slow contact
+        # with the top of the plate. Passing over it or rolling past is insufficient.
+        body = world.ball_bodies[self._target_ball]
+        model, data = world.model, world.data
+        dof = model.body_dofadr[body]
+        stable = (
+            self._max_lift >= LIFT_SUCCESS
+            and not self._grasp_assist_attached
+            and self._gripper_ball_current_distance > 0.0
+            and np.linalg.norm(data.qvel[dof : dof + 3]) <= PLACE_MAX_SPEED
+        )
+        if stable and self._goal == "place_in_bin":
+            interior = self._bin_interior
+            rotation = data.site_xmat[interior].reshape(3, 3)
+            center = rotation.T @ (data.xpos[body] - data.site_xpos[interior])
+            clearance = model.site_size[interior] - world.ball_radius
+            ball_geom = self._ball_geoms_by_body[self._target_ball]
+            stable = (
+                np.all(np.abs(center[:2]) < clearance[:2])
+                and abs(center[2]) <= clearance[2] + 0.002  # Contact permits slight penetration.
+                and any(
+                    (c.geom1 == self._bin_floor and c.geom2 in ball_geom)
+                    or (c.geom2 == self._bin_floor and c.geom1 in ball_geom)
+                    for c in data.contact
+                )
+            )
+        elif stable:
+            stable = data.xpos[body, 2] >= data.xpos[self._plate, 2] + world.ball_radius and any(
+                {model.geom_bodyid[c.geom1], model.geom_bodyid[c.geom2]} == {body, self._plate}
+                for c in data.contact
+            )
+        self._placement_steps = self._placement_steps + 1 if stable else 0
+        return self._placement_steps >= PLACE_HOLD_STEPS
+
     def step(self, action: np.ndarray) -> tuple[dict[str, Any], float, bool, bool, dict[str, Any]]:
         """Hold the joint targets for one control period."""
         if self._target_ball is None:
@@ -941,7 +1074,7 @@ class SO101Env(gym.Env):
         self._update_grasp_assist(world, policy_gripper)
         lift = world.ball_height(self._target_ball) - self._ball_z0
         self._max_lift = max(self._max_lift, float(lift))
-        success = lift >= LIFT_SUCCESS
+        success = self._goal_reached(world, lift)
         truncated = self._steps >= self._max_episode_steps and not success
         info = {
             "is_success": success,
@@ -949,6 +1082,7 @@ class SO101Env(gym.Env):
             "target_ball": self._target_ball,
             "metrics": {
                 "collisions": float(self._collisions),
+                "other_ball_contact_steps": float(self._other_ball_contact_steps),
                 "limit_violations": float(self._limit_violations),
                 "cycle_steps": float(self._steps if success else 0.0),
                 "gripper_ball_min_distance_m": float(self._gripper_ball_min_distance),
@@ -958,6 +1092,12 @@ class SO101Env(gym.Env):
                 "gripper_ball_max_force_n": float(self._gripper_ball_max_force),
                 "gripper_action_min": float(self._gripper_action_min),
                 "max_lift_m": float(self._max_lift),
+                "bilateral_grip": float(self._bilateral_grip),
+                "grasp_stable_steps": float(self._grasp_steps),
+                "grasp_max_stable_steps": float(self._max_grasp_steps),
+                "ball_state_corrections": float(self._ball_corrections),
+                **({"stable_grasp": float(success)} if self._goal == "lift" and not self.grasp_assist else {}),
+                "placement_stable_steps": float(self._placement_steps),
                 "grasp_assist_used": float(self._grasp_assist_used),
                 "grasp_assist_attached": float(self._grasp_assist_attached),
                 "grasp_assist_steps": float(self._grasp_assist_steps),
@@ -970,7 +1110,8 @@ class SO101Env(gym.Env):
 
     def close(self) -> None:
         if self._world is not None:
-            self._world.renderer.close()
+            if self._world.renderer is not None:
+                self._world.renderer.close()
             self._world = None
 
 

@@ -145,8 +145,6 @@ def _collect_image_datasets(group: Any) -> dict[str, Any]:
 
 def _resolve_images(group: Any, image_keys: dict[str, str] | None) -> dict[str, Any]:
     available = _collect_image_datasets(group)
-    if not available:
-        return {}
     if image_keys:
         missing = [k for k in image_keys if k not in available]
         if missing:
@@ -216,6 +214,29 @@ def inspect(path: str | Path, preset: str) -> dict[str, Any]:
     p = Path(path).expanduser()
     warnings: list[str] = []
 
+    if preset == "custom_hdf5":
+        files = list_hdf5_files(p)
+        if not files:
+            raise FileNotFoundError(f"{p} 下没有 .hdf5/.h5 文件")
+        h5py = _h5py()
+        fields = []
+
+        def collect(name: str, obj: Any) -> bool | None:
+            if isinstance(obj, h5py.Dataset):
+                fields.append({"key": name, "shape": list(obj.shape), "dtype": str(obj.dtype)})
+            return True if len(fields) > 100 else None
+
+        with h5py.File(files[0], "r") as f:
+            f.visititems(collect)
+            return {
+                "episode_count": len(files),
+                "fields": fields[:100],
+                "truncated": len(fields) > 100,
+                "fps": _attr_float(f, "fps"),
+                "task": _read_attr(f, "task", "language_instruction"),
+                "warnings": ["按每文件一集读取。请指定 state、action 路径，相机仅导入显式映射的字段。"],
+            }
+
     if preset == "aloha_hdf5":
         files = list_hdf5_files(p)
         if not files:
@@ -243,7 +264,8 @@ def inspect(path: str | Path, preset: str) -> dict[str, Any]:
                     shape = list(to_rgb_uint8(ds[0]).shape)
                 except Exception:
                     shape = None
-                cameras.append({"source": name, "name": name, "shape": shape})
+                source = ds.name.removeprefix("/observations/images/")
+                cameras.append({"source": source, "name": name, "shape": shape})
             return {
                 "episode_count": len(files),
                 "episode_lengths": lengths,
@@ -274,13 +296,9 @@ def inspect(path: str | Path, preset: str) -> dict[str, Any]:
             demo = data[demos[0]]
             state, state_names = _read_state(demo, Hdf5Mapping())
             action = as_float_matrix(demo["actions"][...])
-            obs = demo.get("obs")
-            camera_sources = (
-                [k for k, ds in obs.items() if _looks_like_image_dataset(ds, k)]
-                if obs is not None
-                else []
-            )
-            camera_names = unique_names([_camera_name(s) for s in camera_sources])
+            available = _collect_image_datasets(demo.get("obs"))
+            camera_sources = list(available)
+            camera_names = unique_names([_camera_name(Path(s).name) for s in camera_sources])
             lengths = []
             for key in demos[:200]:
                 handle = data[key]
@@ -293,7 +311,7 @@ def inspect(path: str | Path, preset: str) -> dict[str, Any]:
                 lengths.append(int(min(lens)))
             cameras = []
             for source, camera in zip(camera_sources, camera_names, strict=False):
-                ds = obs[source]
+                ds = available[source]
                 try:
                     shape = list(to_rgb_uint8(ds[0]).shape)
                 except Exception:
@@ -334,15 +352,17 @@ def _demo_keys(data: Any) -> list[str]:
 
 
 def iter_episodes(path: str | Path, preset: str, mapping: Hdf5Mapping) -> Iterator[Episode]:
-    if preset == "aloha_hdf5":
-        yield from _iter_aloha(path, mapping)
+    if preset in ("aloha_hdf5", "custom_hdf5"):
+        yield from _iter_files(path, mapping, custom=preset == "custom_hdf5")
     elif preset == "robomimic_hdf5":
         yield from _iter_robomimic(path, mapping)
     else:
         raise ValueError(f"不支持的 HDF5 预设 {preset!r}")
 
 
-def _iter_aloha(path: str | Path, mapping: Hdf5Mapping) -> Iterator[Episode]:
+def _iter_files(path: str | Path, mapping: Hdf5Mapping, *, custom: bool) -> Iterator[Episode]:
+    if custom and not (mapping.state_key and mapping.action_key):
+        raise ValueError("自定义 HDF5 需要 state_key 和 action_key")
     h5py = _h5py()
     files = list_hdf5_files(path)
     if not files:
@@ -353,9 +373,17 @@ def _iter_aloha(path: str | Path, mapping: Hdf5Mapping) -> Iterator[Episode]:
             action_key = mapping.action_key or "action"
             if action_key not in f or state_key not in f:
                 raise KeyError(f"{file.name}: 缺少 {action_key} 或 {state_key}")
+            if custom:
+                image_datasets = {name: f[key] for key, name in (mapping.image_keys or {}).items()}
+                datasets = [f[state_key], f[action_key], *image_datasets.values()]
+                if any(not isinstance(ds, h5py.Dataset) or not ds.ndim for ds in datasets):
+                    raise ValueError(f"{file.name} 的映射字段必须是包含帧维度的数据集")
+                if not len(datasets[0]) or len({len(ds) for ds in datasets}) != 1:
+                    raise ValueError(f"{file.name} 包含空集或各字段帧数不一致")
+            else:
+                image_datasets = _resolve_images(f.get("observations/images"), mapping.image_keys)
             state = as_float_matrix(f[state_key][...])
             action = as_float_matrix(f[action_key][...])
-            image_datasets = _resolve_images(f.get("observations/images"), mapping.image_keys)
             length = _episode_length(state, action, image_datasets)
             images = {name: list(_iter_image_rows(ds))[:length] for name, ds in image_datasets.items()}
             task = mapping.task or _read_attr(f, "task", "language_instruction") or file.stem
@@ -386,6 +414,8 @@ def _iter_robomimic(path: str | Path, mapping: Hdf5Mapping) -> Iterator[Episode]
             action = as_float_matrix(demo[mapping.action_key or "actions"][...])
             obs = demo.get("obs")
             image_datasets: dict[str, Any] = {}
+            if obs is None and mapping.image_keys:
+                raise KeyError(f"{key} 没有 obs 图像字段")
             if obs is not None:
                 if mapping.image_keys:
                     available = _collect_image_datasets(obs)
