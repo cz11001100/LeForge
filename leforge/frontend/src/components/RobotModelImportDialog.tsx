@@ -36,6 +36,31 @@ const parseMotors = (text: string): { name: string; id: number }[] => {
   return out;
 };
 
+/** Parse movable joint names and referenced mesh basenames from URDF text. */
+const parseUrdf = (text: string): { joints: string[]; meshes: string[] } => {
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  if (doc.querySelector("parsererror")) throw new Error("URDF 不是合法的 XML");
+  const joints = Array.from(doc.querySelectorAll("joint"))
+    .filter((j) => (j.getAttribute("type") || "").trim().toLowerCase() !== "fixed")
+    .map((j) => (j.getAttribute("name") || "").trim())
+    .filter(Boolean);
+  const meshes = new Set<string>();
+  doc.querySelectorAll("mesh").forEach((m) => {
+    const fn = (m.getAttribute("filename") || "").trim();
+    if (!fn) return;
+    const base = fn.split(/[\\/]/).pop();
+    if (base) meshes.add(base);
+  });
+  return { joints, meshes: Array.from(meshes) };
+};
+
+const slugifyModelId = (raw: string): string =>
+  raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32);
+
 const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImported }) => {
   const { baseUrl } = useApi();
   const { toast } = useToast();
@@ -44,6 +69,8 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
   const [kind, setKind] = useState<RobotModelKind>("serial");
   const [motorsText, setMotorsText] = useState("");
   const [urdfFile, setUrdfFile] = useState<File | null>(null);
+  const [urdfJoints, setUrdfJoints] = useState<string[]>([]);
+  const [urdfMeshes, setUrdfMeshes] = useState<string[]>([]);
   const [meshFiles, setMeshFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,8 +81,33 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
     setKind("serial");
     setMotorsText("");
     setUrdfFile(null);
+    setUrdfJoints([]);
+    setUrdfMeshes([]);
     setMeshFiles([]);
     setError(null);
+  };
+
+  const handleUrdfFile = async (file: File | null) => {
+    setUrdfFile(file);
+    setUrdfJoints([]);
+    setUrdfMeshes([]);
+    if (!file) return;
+    try {
+      const { joints, meshes } = parseUrdf(await file.text());
+      setUrdfJoints(joints);
+      setUrdfMeshes(meshes);
+      if (joints.length > 0) {
+        setMotorsText(joints.map((n, i) => `${n}:${i + 1}`).join("\n"));
+      }
+      const stem = file.name.replace(/\.urdf$/i, "");
+      if (!name.trim()) setName(stem);
+      if (!modelId.trim()) {
+        const slug = slugifyModelId(stem);
+        if (/^[a-z][a-z0-9_]{1,31}$/.test(slug)) setModelId(slug);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
   };
 
   const handleSubmit = async () => {
@@ -68,7 +120,7 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
       return;
     }
     if (kind === "serial" && motors.length === 0) {
-      setError("串口机型需要填写关节电机表（每行 关节名:ID）");
+      setError("串口机型请选择 URDF（自动识别关节）或填写关节电机表");
       return;
     }
     setSubmitting(true);
@@ -102,6 +154,9 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
     }
   };
 
+  const selectedMeshNames = new Set(meshFiles.map((f) => f.name.toLowerCase()));
+  const missingMeshes = urdfMeshes.filter((m) => !selectedMeshNames.has(m.toLowerCase()));
+
   return (
     <Dialog
       open={open}
@@ -114,7 +169,7 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
           icon={<Bot className="h-4 w-4 text-blue-600" />}
           iconClassName="bg-blue-100"
           title="新建机械臂型号 New arm model"
-          description="导入型号清单、关节电机表与可选 URDF / 网格。"
+          description="选 URDF 自动识别关节与网格；也可只登记型号清单。"
         />
 
         <div className="space-y-4 px-6 py-5">
@@ -168,7 +223,9 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
           {kind === "serial" && (
             <div className="space-y-2">
               <Label htmlFor="rm-motors" className="text-sm font-medium text-slate-700">
-                关节电机表（每行 关节名:ID）
+                {urdfJoints.length > 0
+                  ? "关节电机表（已从 URDF 识别，可改舵机 ID）"
+                  : "关节电机表（每行 关节名:ID）"}
               </Label>
               <textarea
                 id="rm-motors"
@@ -191,7 +248,7 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
               type="file"
               accept=".urdf"
               disabled={submitting}
-              onChange={(e) => setUrdfFile(e.target.files?.[0] ?? null)}
+              onChange={(e) => void handleUrdfFile(e.target.files?.[0] ?? null)}
               className="bg-sky-50 border-sky-300 text-slate-900 file:text-slate-800"
             />
           </div>
@@ -209,6 +266,11 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
               onChange={(e) => setMeshFiles(Array.from(e.target.files ?? []))}
               className="bg-sky-50 border-sky-300 text-slate-900 file:text-slate-800"
             />
+            {missingMeshes.length > 0 ? (
+              <p className="text-xs text-amber-600">
+                URDF 引用了未选择的网格：{missingMeshes.join("、")}
+              </p>
+            ) : null}
           </div>
 
           {error ? (

@@ -15,12 +15,14 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { DEFAULT_ROBOT_MODEL, modelOptionLabel, useRobotModels } from "@/lib/robotModels";
+import { DEFAULT_ROBOT_MODEL, modelKindLabel, modelOptionLabel, useRobotModels } from "@/lib/robotModels";
+import type { RobotRecord } from "@/hooks/useRobots";
 import RobotModelImportDialog from "@/components/RobotModelImportDialog";
 
 interface RobotSelectorProps {
   selectedName: string | null;
   availableNames: string[];
+  records: Record<string, RobotRecord>;
   onSelect: (name: string) => void;
   onCreateNew: (name: string, model?: string) => Promise<boolean>;
   isLoading: boolean;
@@ -29,6 +31,7 @@ interface RobotSelectorProps {
 const RobotSelector: React.FC<RobotSelectorProps> = ({
   selectedName,
   availableNames,
+  records,
   onSelect,
   onCreateNew,
   isLoading,
@@ -51,6 +54,12 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
     : trimmed === ""
       ? "新建机器人…"
       : `新建 "${trimmed}"`;
+
+  const robotKindLabel = (name: string): string => {
+    const modelId = records[name]?.model || DEFAULT_ROBOT_MODEL;
+    const model = models.find((m) => m.id === modelId);
+    return model ? modelKindLabel(model.kind) : "USB TTL 串口";
+  };
 
   const reset = () => {
     setModel(DEFAULT_ROBOT_MODEL);
@@ -81,9 +90,16 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
           className="w-full justify-between min-[1800px]:px-2 min-[1800px]:gap-1 bg-sky-50 border-sky-300 text-slate-900 hover:bg-sky-200 hover:text-slate-900 font-normal"
         >
           <span className={cn("truncate", selectedName ? "" : "text-slate-600")}>
-            {isLoading
-              ? "加载中…"
-              : selectedName ?? "选择机器人 Select robot"}
+            {isLoading ? (
+              "加载中…"
+            ) : selectedName ? (
+              <>
+                {selectedName}
+                <span className="ml-1.5 text-xs opacity-70">{robotKindLabel(selectedName)}</span>
+              </>
+            ) : (
+              "选择机器人 Select robot"
+            )}
           </span>
           <ChevronsUpDown className="ml-2 min-[1800px]:ml-0 h-4 w-4 shrink-0 opacity-50" />
         </Button>
@@ -127,7 +143,8 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
                         selectedName === name ? "opacity-100" : "opacity-0"
                       )}
                     />
-                    {name}
+                    <span className="flex-1 truncate">{name}</span>
+                    <span className="ml-2 shrink-0 text-xs opacity-70">{robotKindLabel(name)}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>
