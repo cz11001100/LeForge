@@ -210,7 +210,7 @@ const GravityComp: React.FC = () => {
   return (
     <div className="leforge-page min-h-screen text-slate-900 p-4 lg:p-8">
       <div className="max-w-[1200px] mx-auto">
-        <div className="flex items-center gap-4 mb-6">
+        <div className="flex flex-wrap items-center gap-3 mb-5">
           <Button
             variant="ghost"
             size="icon"
@@ -221,13 +221,12 @@ const GravityComp: React.FC = () => {
           </Button>
           <div className="flex items-center gap-3">
             <Logo iconOnly />
-            <h1 className="text-3xl font-bold">重力补偿 Gravity Compensation</h1>
+            <h1 className="text-2xl font-bold">重力补偿 <span className="hidden sm:inline text-lg font-normal text-slate-500">Gravity Compensation</span></h1>
           </div>
-        </div>
-
-        <div className="mb-6 flex flex-wrap gap-2 rounded-xl border border-sky-300 bg-sky-100/70 p-1.5 w-fit" role="group" aria-label="重力补偿方式">
-          <Button variant={workspace === "live" ? "default" : "ghost"} onClick={() => setWorkspace("live")} aria-pressed={workspace === "live"}>实时补偿与标定</Button>
-          <Button variant={workspace === "spring" ? "default" : "ghost"} onClick={() => setWorkspace("spring")} aria-pressed={workspace === "spring"}>弹簧求解</Button>
+          <div className="sm:ml-auto flex flex-wrap gap-1 rounded-xl border border-sky-300 bg-sky-100/70 p-1.5 w-fit" role="group" aria-label="重力补偿方式">
+            <Button variant={workspace === "live" ? "default" : "ghost"} onClick={() => setWorkspace("live")} aria-pressed={workspace === "live"}>实时补偿与标定</Button>
+            <Button variant={workspace === "spring" ? "default" : "ghost"} onClick={() => setWorkspace("spring")} aria-pressed={workspace === "spring"}>弹簧求解</Button>
+          </div>
         </div>
         <div hidden={workspace !== "live"}>
           <GravityLivePanel initialPort={selected?.leader_port} initialConfig={selected?.leader_config} onActiveChange={setLiveActive} />
@@ -243,6 +242,7 @@ const GravityComp: React.FC = () => {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              <p className="text-sm text-slate-500">用于估算额外机械弹簧的力矩曲线，辅助选型和安装。不控制舵机，也不参与实时补偿。</p>
               <div className="space-y-2">
                 <Label className="text-sm font-medium text-slate-700">关节 Joint</Label>
                 <Select value={joint} onValueChange={selectJoint}>

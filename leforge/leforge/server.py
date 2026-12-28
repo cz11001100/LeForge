@@ -50,12 +50,14 @@ from .gravity_comp import (
     handle_gravity_joints,
     handle_gravity_solve,
 )
+from . import gravity_diagnostics
 from .gravity_live import (
     EmpiricalFitRequest,
     handle_empirical_fit,
     GravityLiveGainRequest,
     GravityLiveStartRequest,
     handle_gravity_live_gain,
+    handle_follow_history,
     handle_gravity_live_start,
     handle_gravity_live_status,
     handle_gravity_live_stop,
@@ -465,6 +467,18 @@ def gravity_comp_solve(request: GravitySolveRequest):
 @app.post("/gravity-live/fit")
 def gravity_live_fit(request: EmpiricalFitRequest):
     return handle_empirical_fit(request)
+
+
+@app.get("/gravity-live/diagnostics.csv")
+def gravity_live_diagnostics_csv():
+    from fastapi.responses import Response
+    return Response(gravity_diagnostics.export_csv(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="gravity-diagnostics.csv"', "Cache-Control": "no-store"})
+
+
+@app.get("/gravity-live/history")
+def gravity_live_history(port: str, config_file: str):
+    return handle_follow_history(port, config_file)
 
 
 @app.get("/gravity-live/status")
