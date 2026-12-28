@@ -38,7 +38,6 @@ import { getRecordingMode } from "@/lib/teleopMode";
 import { startSimTeleoperation } from "@/lib/teleopStart";
 import {
   WorldMode,
-  SimRobotModel,
   getWorldMode,
   saveWorldMode,
   getSimRobotModel,
@@ -156,8 +155,8 @@ const Landing = () => {
     [baseUrl, fetchWithHeaders, navigate, toast, selectedRecord],
   );
 
-  const [simModel, setSimModel] = useState<SimRobotModel>(() => getSimRobotModel());
-  const handleSimModelChange = useCallback((model: SimRobotModel) => {
+  const [simModel, setSimModel] = useState<string>(() => getSimRobotModel());
+  const handleSimModelChange = useCallback((model: string) => {
     setSimModel(model);
     saveSimRobotModel(model);
   }, []);

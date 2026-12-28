@@ -1,15 +1,20 @@
 /**
  * REAL / SIM board selection from the top-bar switch. REAL drives the physical
- * robot; SIM drives the SO-101 MuJoCo simulator and needs no calibration or
- * serial ports — only a robot model to simulate.
+ * robot; SIM drives the MuJoCo simulator and needs no calibration or serial
+ * ports — only a robot model to simulate, chosen from /robot-models.
  */
-export type WorldMode = "real" | "sim";
+import { DEFAULT_ROBOT_MODEL } from "@/lib/robotModels";
 
-export const SIM_ROBOT_MODELS = ["SO-ARM101", "MS6MT_TH6"] as const;
-export type SimRobotModel = (typeof SIM_ROBOT_MODELS)[number];
+export type WorldMode = "real" | "sim";
 
 const WORLD_KEY = "leforge.worldMode";
 const SIM_MODEL_KEY = "leforge.simRobotModel";
+
+// Earlier builds stored the display names; map them onto /robot-models ids.
+const LEGACY_SIM_MODELS: Record<string, string> = {
+  "SO-ARM101": "so101",
+  "MS6MT_TH6": "ms6mt",
+};
 
 export const getWorldMode = (): WorldMode => {
   try {
@@ -27,15 +32,17 @@ export const saveWorldMode = (mode: WorldMode): void => {
   }
 };
 
-export const getSimRobotModel = (): SimRobotModel => {
+export const getSimRobotModel = (): string => {
   try {
-    return localStorage.getItem(SIM_MODEL_KEY) === "MS6MT_TH6" ? "MS6MT_TH6" : "SO-ARM101";
+    const raw = localStorage.getItem(SIM_MODEL_KEY);
+    if (!raw) return DEFAULT_ROBOT_MODEL;
+    return LEGACY_SIM_MODELS[raw] ?? raw;
   } catch {
-    return "SO-ARM101";
+    return DEFAULT_ROBOT_MODEL;
   }
 };
 
-export const saveSimRobotModel = (model: SimRobotModel): void => {
+export const saveSimRobotModel = (model: string): void => {
   try {
     localStorage.setItem(SIM_MODEL_KEY, model);
   } catch {

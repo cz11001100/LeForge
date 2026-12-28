@@ -8,16 +8,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { SIM_ROBOT_MODELS, SimRobotModel } from "@/lib/worldMode";
+import { modelOptionLabel, useRobotModels, type RobotModel } from "@/lib/robotModels";
 
 interface SimRobotTileProps {
-  model: SimRobotModel;
-  onModelChange: (model: SimRobotModel) => void;
+  model: string;
+  onModelChange: (model: string) => void;
   onTeleop: () => void;
 }
 
 /** SIM-board Robot tile: pick the simulated arm model, no calibration/ports. */
 const SimRobotTile: React.FC<SimRobotTileProps> = ({ model, onModelChange, onTeleop }) => {
+  const { models } = useRobotModels();
+  const options: RobotModel[] = models.some((m) => m.id === model)
+    ? models
+    : [...models, { id: model, name: model, kind: "serial" }];
   return (
     <div className="forge-tile flex flex-col gap-2 relative">
       <div className="flex items-center gap-1.5 h-10">
@@ -31,15 +35,15 @@ const SimRobotTile: React.FC<SimRobotTileProps> = ({ model, onModelChange, onTel
         <div className="min-w-0 flex-1">
           <Select
             value={model}
-            onValueChange={(value) => onModelChange(value as SimRobotModel)}
+            onValueChange={(value) => onModelChange(value)}
           >
             <SelectTrigger className="bg-sky-50 border-sky-300 px-2 text-xs text-slate-900 hover:bg-sky-200">
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
-              {SIM_ROBOT_MODELS.map((m) => (
-                <SelectItem key={m} value={m}>
-                  {m}
+              {options.map((m) => (
+                <SelectItem key={m.id} value={m.id}>
+                  {modelOptionLabel(m)}
                 </SelectItem>
               ))}
             </SelectContent>
