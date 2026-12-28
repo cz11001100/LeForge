@@ -21,14 +21,17 @@
 ### 新增
 
 - **QKM MS6MT 单臂接入**。在 REAL 页创建或选择 MS6MT，通过以太网读取控制柜状态和 J1–J6 关节角度。夹爪开度单独以 J7 显示，单位为毫米。真机连接需在本机安装 Pallas SDK 并设置 `PALLAS_SDK_PYTHON`。
-- **单向数字孪生**。点击「数字孪生 → 开始同步」，三维模型跟随真机关节反馈。默认只读六个关节，不申请控制权。勾选夹爪监测后临时申请控制权，断开时释放。开度无效时隐藏夹指，避免把未知状态显示为闭合。
-- **MS6MT 离线仿真**。从机器人卡片点击 Simulation，可在 MuJoCo 中用键盘或滑块调整姿态、运行桌面抓取演示，无需连接控制柜。详见[仿真操作说明](leforge/sim/ms6mt-tabletop-mujoco/README.md)。
+- **单向数字孪生**。在 REAL 的 Teleoperation 页面点击「连接并读取状态」，三维模型跟随真机关节反馈。默认只读六个关节，不申请控制权。勾选夹爪监测后临时申请控制权，断开时释放。开度无效时隐藏夹指，避免把未知状态显示为闭合。
+- **MS6MT 离线仿真**。在 SIM 选择 MS6MT 后点击 Teleoperation，可在 MuJoCo 中用键盘或滑块调整姿态、运行桌面抓取演示，无需连接控制柜。详见[仿真操作说明](leforge/sim/ms6mt-tabletop-mujoco/README.md)。
 - **遥操作与示教**。新增关节点动接口和反馈采样、保存功能。真机动作默认锁定，点动、夹爪开度和动态跟随仍待实机验证。合并时通过 42 项 MS6MT 离线测试和 51 项原项目回归测试。详见[适配进度与验证范围](docs/ms6mt.md)。
 - **机械臂型号注册表与导入接口**：`GET /robot-models`、`POST /robot-models/import`（manifest + 可选 URDF/网格）、`DELETE /robot-models/{id}`；内置 so101 / ms6mt，自定义型号存 `~/.cache/huggingface/lerobot/robot_models/<id>/`，支持关节电机表 `motors`、`calibration_targets` 与 3D 资产
 - **标定页机械臂型号选择**：标定页新增「机械臂型号」下拉 + 「新建型号…」导入弹窗；机器人记录 `model` 可切换并按注册表校验，`RobotSelector` 新建机型列表同样改读 `/robot-models`
 
 ### 变更
 
+- **MS6MT 统一首页与标定页**。REAL 沿用机器人、数据集、续录、模型、部署、评估六个模块，标定与连接沿用原版配置和状态卡片。续录沿用任务并另存片段，部署入口仅提供离线验证。
+- **REAL 遥操作**。数字孪生并入 Teleoperation，左侧模型和右侧关节读数来自同一次采样。右侧保留状态监测和关节点动，断开或反馈过期时清空姿态。选择 J7 监测时禁用点动。未连接时的提示文字改为黑色。
+- **三视角预览**。REAL 和 SIM 分别在右栏显示工作台、俯视、腕部三个视角，点击可切换主画面。REAL 依据真机反馈绘制，SIM 使用独立的 MuJoCo 场景。两者均为三维渲染画面，不调用实体摄像头。
 - **仓库结构整理**：`sim/`（内置 MuJoCo 场景 + 被测试引用的脚本 + `view_sim.py`）整体挪入 `leforge/sim/`，根目录不再散落实验目录；`sim_runtime/sim_eval/ms6mt_sim/tests/install.sh` 与界面"内置场景"标签同步改路径
 - **SO-101 网格去重**：`frontend/dist` 不再重复入库 `public/so-101-urdf` 的 57MB STL 副本，服务器以 `/so-101-urdf` 路由直接指向 `frontend/public`（前端 URL 不变）
 - **ms6mt_leader 拆仓**：双臂主臂的 CAD/BOM/URDF 硬件资料迁至 `cz11001100/ms6mt-leader`（私有），与 LeForge 产品树隔离，为后续多机型导入铺路；`MS6MT.md` 移入 `docs/ms6mt.md`
@@ -36,6 +39,10 @@
 - **SIM 板型号统一到 `/robot-models`**：`SimRobotTile` 型号选项改读接口（`so101` / `ms6mt` + 导入型号），旧 localStorage 的 `SO-ARM101` / `MS6MT_TH6` 自动迁移
 - **机型连接类型标注更名**：导入弹窗的「串口舵机」改成「USB TTL 串口（舵机总线，可标定）」，并新增第三类 `other`（CAN / ROS2 等，仅登记，不做网页标定）
 - **升级脚本回显当前版本**：`install.sh` 的 pull 成功/失败都打印当前 commit 短哈希与标题，非 main 分支给出提示；`upgrade.ps1` pull 后回显当前版本；`install.ps1` 内置场景检查文案同步为 `leforge/sim/`
+
+### 修复
+
+- **SIM 选择 MS6MT 后仍启动 SO-101**。按所选机型进入对应仿真，MS6MT 使用独立的物理会话，支持关节滑块、键盘、自动抓取、暂停和重置。旧仿真链接可继续使用。尚未支持的仿真流程会显示提示。
 
 ### 移除
 

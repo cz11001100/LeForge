@@ -1,4 +1,5 @@
 """Isolated Pallas doubles. Never construct a real controller in this suite."""
+import asyncio
 import os
 import threading
 import unittest
@@ -64,6 +65,31 @@ class JogTests(unittest.TestCase):
         self.c,self.r=self.robot.controller,self.robot.arm
         self.j=Manual(SimpleNamespace(robot=self.robot))
         self.cmd=dict(op="step",axis=2,delta=-.1,speed=1)
+
+    def test_twin_uses_status_sample_without_control(self):
+        from leforge.ms6mt_jog import _commands, Twin
+
+        async def exercise():
+            received = asyncio.Event()
+            packets = []
+            async def send(packet):
+                packets.append(packet["state"])
+                if len(packets) == 2:
+                    received.set()
+            async def receive():
+                await received.wait()
+                return {"op": "close"}
+            values = iter((0., 40., 40.))
+            self.robot.positions = lambda: dict(enumerate([next(values), 0., 0., 0., 0., 0.]))
+            ws = SimpleNamespace(send_json=send, receive_json=receive)
+            await asyncio.wait_for(_commands(ws, self.j, Twin()), 4)
+            self.assertEqual([p["pose"][0] for p in packets], [0., 40.])
+            self.assertNotEqual(packets[0]["bodies"], packets[1]["bodies"])
+            self.assertEqual(len(packets[0]["bodies"]), 7)
+        asyncio.run(exercise())
+        self.c.login.assert_not_called()
+        self.c.set_power_enable.assert_not_called()
+        self.r.move_along.assert_not_called()
 
     def ready(self):
         self.j.acquire("MS6MT")

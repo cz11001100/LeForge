@@ -84,6 +84,20 @@ interface RobotRecord {
   is_clean: boolean;
 }
 
+function CalibrationCard({ status = false, children }: { status?: boolean; children: React.ReactNode }) {
+  return (
+    <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-slate-800">
+          {status ? <Activity className="w-5 h-5 text-teal-700" /> : <Settings className="w-5 h-5 text-blue-700" />}
+          {status ? "状态 Status" : "配置 Configuration"}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className={status ? "space-y-4" : "space-y-6"}>{children}</CardContent>
+    </Card>
+  );
+}
+
 function MS6MTConnection({name}:{name:string}) {
   const ref=useRef<WebSocket|null>(null);
   const [status,setStatus]=useState("未连接");
@@ -139,34 +153,84 @@ function MS6MTConnection({name}:{name:string}) {
     };
     ws.onclose=()=>finish("连接中断，未收到释放确认，请核对控制柜。");
   };
-  return <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-    <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
-      <CardHeader><CardTitle className="flex items-center gap-2 text-slate-800"><Settings className="w-5 h-5 text-blue-700"/>配置 Configuration</CardTitle></CardHeader>
-      <CardContent className="space-y-5 text-slate-800">
-        <div className="space-y-2"><Label>设备类型 Device Type</Label><Input readOnly value="QKM MS6MT · 六轴臂体 + PGIA-140-80 夹爪" /></div>
-        <div className="grid grid-cols-3 gap-3"><div className="col-span-2 space-y-2"><Label>控制柜 IP</Label><Input readOnly value="192.168.10.200"/></div>
-        <div className="space-y-2"><Label>TCP 端口</Label><Input readOnly value="2094"/></div></div>
-        <p className="text-sm text-slate-600">Pallas SDK · 机器人编号 1 · 以太网连接</p>
-        <Separator/>
-        <Button className="w-full rounded-full h-12 bg-blue-600 hover:bg-blue-700 text-white" disabled={releasing} onClick={toggle}>
-          {releasing?status:data?"断开连接":status==="连接中…"?"取消连接":"连接机械臂"}</Button>
-        <p className="text-sm text-slate-600">连接时临时获取控制权，断开时自动释放。仅读取反馈，不上电、不发送动作。电脑通过网线连接控制柜，控制柜通过 COM1 读取夹爪。</p>
-      </CardContent>
-    </Card>
-    <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
-      <CardHeader><CardTitle className="flex items-center gap-2 text-slate-800"><Activity className="w-5 h-5 text-blue-700"/>状态 Status</CardTitle></CardHeader>
-      <CardContent className="space-y-4 text-slate-800">
-        <div className="flex justify-between items-center rounded-lg bg-sky-100/60 p-3"><span>控制柜</span><Badge variant={error?"destructive":"secondary"} role="status">{status}</Badge></div>
-        {error&&<Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
-        <div className="grid grid-cols-2 gap-3">{Array.from({length:6},(_,i)=><div key={i} className="flex justify-between rounded-md border border-sky-300 p-3"><span>J{i+1}</span><strong className="font-mono">{data?.pose[i]!=null?data.pose[i]!.toFixed(3)+"°":"—"}</strong></div>)}</div>
-        <div className="flex justify-between items-center rounded-md border border-sky-300 p-3"><span>J7 夹爪开度（mm）</span><strong className="font-mono">{data?.pose[6]!=null?data.pose[6].toFixed(1)+" mm":"—"}</strong></div>
-        {data?.info.jaw_warning&&<Alert className="border-amber-500"><AlertDescription>
+  const connecting = status === "连接中…";
+  const field = "bg-sky-200 border-sky-300 text-slate-900 rounded-md";
+  const label = "text-sm font-medium text-slate-700";
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <CalibrationCard>
+        <div className="space-y-2">
+          <Label className={label} htmlFor="ms-device">设备类型 Device Type</Label>
+          <Input id="ms-device" className={field} readOnly value="QKM MS6MT · PGIA-140-80" />
+        </div>
+        <div className="grid grid-cols-3 gap-3">
+          <div className="col-span-2 space-y-2">
+            <Label className={label} htmlFor="ms-host">控制柜 IP</Label>
+            <Input id="ms-host" className={field} readOnly value="192.168.10.200" />
+          </div>
+          <div className="space-y-2">
+            <Label className={label} htmlFor="ms-port">TCP 端口</Label>
+            <Input id="ms-port" className={field} readOnly value="2094" />
+          </div>
+        </div>
+        <Separator className="bg-sky-200" />
+        <Button
+          variant={data || connecting ? "destructive" : "default"}
+          className={`w-full rounded-full py-6 text-lg ${!data && !connecting ? "bg-blue-600 hover:bg-blue-700 text-white" : ""}`}
+          disabled={releasing}
+          onClick={toggle}
+        >
+          {releasing ? <Loader2 className="w-5 h-5 mr-2 animate-spin" /> :
+            data || connecting ? <Square className="w-5 h-5 mr-2" /> : <Play className="w-5 h-5 mr-2" />}
+          {releasing ? status : data ? "断开连接" : connecting ? "取消连接" : "连接机械臂"}
+        </Button>
+        <div className="space-y-2 pt-2 text-sm text-slate-700">
+          <div className="font-medium">连接信息 Connection</div>
+          <p>Pallas SDK · 以太网 · 机器人 1</p>
+          <p>连接时临时获取控制权，断开时自动释放。仅读取反馈，不上电、不发送动作。</p>
+          <p className="text-slate-600">夹爪由控制柜通过 COM1 读取，电脑仅使用网口。</p>
+        </div>
+      </CalibrationCard>
+      <CalibrationCard status>
+        <div className="flex items-center justify-between p-3 bg-sky-100/70 rounded-md">
+          <span className="text-slate-700">Status:</span>
+          <Badge role="status" className={`rounded-md text-slate-900 ${error ? "bg-red-200" : data ? "bg-green-200" : "bg-sky-300"}`}>
+            {error ? <XCircle className="h-4 w-4" /> :
+              connecting || releasing ? <Loader2 className="h-4 w-4 animate-spin" /> :
+              data ? <CheckCircle className="h-4 w-4" /> : <Settings className="h-4 w-4" />}
+            <span className="ml-2">{status}</span>
+          </Badge>
+        </div>
+        {error && <Alert variant="destructive"><XCircle className="h-4 w-4" /><AlertDescription>{error}</AlertDescription></Alert>}
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
+            <Activity className="w-4 h-4 text-purple-700" />关节反馈 Joint feedback
+          </div>
+          <dl className="bg-sky-50 rounded-lg p-4 border border-sky-300 space-y-3">
+            {Array.from({ length: 7 }, (_, i) => {
+              const value = data?.pose[i];
+              return (
+                <div key={i} className="flex items-center justify-between">
+                  <dt className="text-slate-900 font-semibold text-sm">{i === 6 ? "J7 夹爪开度" : "J" + (i + 1)}</dt>
+                  <dd className="text-slate-700 text-sm font-mono">
+                    {value == null ? "—" : i === 6 ? value.toFixed(1) + " mm" : value.toFixed(3) + "°"}
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        </div>
+        {data?.info.jaw_warning && <Alert className="border-amber-500"><AlertDescription>
           {data.info.jaw_warning} 当前只显示 J1–J6。页面不会自动初始化夹爪，未就绪时无法录制七轴数据。
         </AlertDescription></Alert>}
-        {data&&<p className="text-sm">上电 {data.info.power===1?"是":"否"}　回零 {data.info.home===1?"是":"否"}　运动 {["停止","准备","运动中"][data.info.moving]??"未知"}<br/>采样时间 {new Date(data.sampled*1000).toLocaleTimeString("zh-CN",{hour12:false})}</p>}
-      </CardContent>
-    </Card>
-  </div>
+        {data && <div className="text-sm text-slate-700 space-y-1">
+          <p>上电 {data.info.power === 1 ? "是" : "否"}　回零 {data.info.home === 1 ? "是" : "否"}　运动 {["停止","准备","运动中"][data.info.moving] ?? "未知"}</p>
+          <p>采样时间 {new Date(data.sampled * 1000).toLocaleTimeString("zh-CN", { hour12: false })}</p>
+        </div>}
+      </CalibrationCard>
+    </div>
+  );
 }
 
 const Calibration = () => {
@@ -762,14 +826,7 @@ const Calibration = () => {
           </Card>
         ) :
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-slate-800">
-                <Settings className="w-5 h-5 text-blue-700" />
-                配置 Configuration
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-6">
+          <CalibrationCard>
               <div className="space-y-2">
                 <Label
                   htmlFor="deviceType"
@@ -880,17 +937,9 @@ const Calibration = () => {
                   </div>
                 </div>
               )}
-            </CardContent>
-          </Card>
+          </CalibrationCard>
 
-          <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-slate-800">
-                <Activity className="w-5 h-5 text-teal-700" />
-                状态 Status
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
+          <CalibrationCard status>
               <div className="flex items-center justify-between p-3 bg-sky-100/70 rounded-md">
                 <span className="text-slate-700">Status:</span>
                 <Badge
@@ -1137,8 +1186,7 @@ const Calibration = () => {
                   </Alert>
                 )}
               </div>
-            </CardContent>
-          </Card>
+          </CalibrationCard>
         </div>}
 
         {robotName && (

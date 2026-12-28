@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import VisualizerPanel from "./VisualizerPanel";
+import Twin from "./MS6MTTwin";
+import { useNavigate } from "react-router-dom";
 import {
-  ArrowLeft,
+  Play,
+  Square,
   Minus,
   Plus,
   OctagonX,
@@ -22,6 +25,9 @@ import {
 } from "@/components/ui/dialog";
 
 type Status = {
+  bodies: number[][];
+  gap?: number | null;
+  jaw_warning?: string;
   pose: number[];
   power: number;
   home: number;
@@ -48,6 +54,10 @@ type Pending = Request & { pose: number[]; token: string };
 const degrees = (n: number) => n.toFixed(3) + "°";
 
 export default function MS6MTJog({ name }: { name: string }) {
+  const navigate = useNavigate();
+  const [cameraPanel, setCameraPanel] = useState<HTMLDivElement | null>(null);
+  const [jaw, setJaw] = useState(false);
+  const monitor = useRef(false);
   const ref = useRef<WebSocket | null>(null);
   const [state, setState] = useState<Status | null>(null);
   const [phase, setPhase] = useState("未连接");
@@ -66,8 +76,9 @@ export default function MS6MTJog({ name }: { name: string }) {
     ending.current = true;
     setPending(null);
     setPhase("正在断开…");
+    setState(null);
     setBusy(true);
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ op }));
+    if (ws.readyState === WebSocket.OPEN) ws.send(monitor.current ? "disconnect" : JSON.stringify({ op }));
     else ws.close();
   };
   useEffect(() => {
@@ -105,21 +116,29 @@ export default function MS6MTJog({ name }: { name: string }) {
     setError("");
     setBusy(true);
     setPhase("连接中…");
+    monitor.current = jaw;
     const ws = new WebSocket(
-      "ws://" + location.host + "/ws/ms6mt-jog/" + encodeURIComponent(name),
+      (location.protocol === "https:" ? "wss://" : "ws://") + location.host + (jaw ? "/ws/ms6mt-twin/" : "/ws/ms6mt-jog/") + encodeURIComponent(name),
     );
     ref.current = ws;
     let last = Date.now();
+    let sampled = 0;
     const timer = setInterval(() => {
       if (ref.current !== ws) {
         clearInterval(timer);
+        return;
+      }
+      if (sampled && !ending.current && Date.now() - sampled > 2500) {
+        setState(null);
+        end("stop");
+        setError("反馈已过期，已停止同步。");
         return;
       }
       if (Date.now() - last > 9000) {
         ws.close();
         return;
       }
-      if (ws.readyState === WebSocket.OPEN && !ending.current)
+      if (!jaw && ws.readyState === WebSocket.OPEN && !ending.current)
         ws.send(JSON.stringify({ op: "ping" }));
     }, 800);
     const finish = (message: string) => {
@@ -135,25 +154,38 @@ export default function MS6MTJog({ name }: { name: string }) {
       setError(message);
     };
     ws.onopen = () => {
-      if (!ending.current) ws.send("read");
+      if (!ending.current) ws.send(jaw ? "monitor" : "read-twin");
     };
     ws.onmessage = (e) => {
       if (ref.current !== ws) return;
       const data = JSON.parse(e.data);
       last = Date.now();
-      if (data.error || data.closed) {
+      if (data.error || data.closed || data.released) {
         finish(data.error || "");
         return;
       }
       if (ending.current) return;
-      if (data.state) {
-        const s = data.state as Status;
-        if (s.pose.length !== 6 || !s.pose.every(Number.isFinite)) {
+      if (data.state || jaw) {
+        const s: Status = jaw ? {
+          pose: data.pose?.slice(0, 6), gap: data.pose?.[6], bodies: data.bodies,
+          sampled: data.sampled, jaw_warning: data.info?.jaw_warning,
+          power: data.info?.power, home: data.info?.home, moving: data.info?.moving,
+          mode: -1, safety: [], limits: [], alarms: [], blocks: [],
+          enabled: false, owned: false, message: "",
+        } : data.state;
+        if (!Array.isArray(s.pose) || s.pose.length !== 6 || !s.pose.every(Number.isFinite) ||
+            (jaw && (data.info?.mode !== "monitor" || data.pose.length !== 7 ||
+              !(s.gap === null || Number.isFinite(s.gap)))) ||
+            !Number.isFinite(s.sampled) || Math.abs(Date.now() - s.sampled * 1000) > 2500 ||
+            !Array.isArray(s.bodies) || s.bodies.length !== (s.gap == null ? 7 : 9) ||
+            !s.bodies.every(b => Array.isArray(b) && b.length === 7 && b.every(Number.isFinite))) {
           end("stop");
           return;
         }
+        sampled = s.sampled * 1000;
         setState(s);
-        setPhase(s.owned ? "已获取控制权" : "已连接 · 只读");
+        setPhase(jaw ? "夹爪监测 · 只读" : s.owned ? "已获取控制权" : "已连接 · 只读");
+        if (jaw && ws.readyState === WebSocket.OPEN) ws.send("next");
         if (!lock.current) setBusy(false);
       }
       if (data.ack) {
@@ -168,6 +200,7 @@ export default function MS6MTJog({ name }: { name: string }) {
     ws.onclose = () => finish("未收到释放确认，请核对控制柜状态。");
   }
   function send(cmd: Request) {
+    if (monitor.current) return;
     const ws = ref.current;
     if (
       !ws ||
@@ -203,49 +236,57 @@ export default function MS6MTJog({ name }: { name: string }) {
   const confirmLabel =
     pending?.op === "step" ? "点动" : pending?.op === "on" ? "上电" : "下电";
   return (
-    <div className="leforge-page min-h-screen text-slate-900">
-      <main className="mx-auto max-w-6xl px-5 py-7 space-y-5">
-        <header className="flex flex-wrap gap-4 items-center">
-          <Link to="/" aria-label="返回 LeForge 首页">
-            <ArrowLeft />
-          </Link>
-          <h1 className="text-2xl font-bold">遥操作 Teleoperation · {name}</h1>
+    <div className="min-h-screen bg-sky-50 flex items-start lg:items-center justify-center p-2 sm:p-4">
+      <main className="w-full flex lg:h-[95vh]">
+        <VisualizerPanel
+          onGoBack={() => navigate("/")}
+          title="遥操作 Teleoperation"
+          viewer={<Twin panel={cameraPanel} bodies={state?.bodies} sampled={state?.sampled} />}
+          headerExtra={<>
+            <span className="text-xs hidden xl:inline">{name} · 数字孪生</span>
           <span
             role="status"
-            className="rounded-md border border-sky-300 px-3 py-1 text-sm"
+            className="rounded-md border border-sky-300 px-2 py-1 text-xs"
           >
             {phase}
           </span>
           <Button
-            className="ml-auto bg-red-700 hover:bg-red-800 text-white"
+            className="ml-auto text-xs bg-red-700 hover:bg-red-800 text-white"
             disabled={!ref.current}
             onClick={() => end("stop")}
           >
             <OctagonX className="mr-2 h-5 w-5" />
             停止点动并断开 · Esc
           </Button>
-        </header>
-        <p className="text-sm">
-          MS6MT · 192.168.10.200 · 机器人
-          1　仅支持单轴寸动。软件停止仅用于本页点动，无法替代现场急停。断开不改变供电状态。
-        </p>
+          </>}
+          rightSlot={
+            <aside className="flex flex-col gap-3 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
         {error && (
           <div role="alert" className="rounded-md border border-red-500 p-3">
             {error}
           </div>
         )}
-        <div className="grid gap-5 lg:grid-cols-[minmax(320px,2fr)_3fr]">
-          <Card className="bg-sky-50/70 border-sky-300 text-slate-800">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <ShieldCheck /> 控制柜
+          <div ref={setCameraPanel} className="shrink-0" />
+          <Card className="shrink-0 bg-sky-100 border-sky-300 text-slate-800">
+            <CardHeader className="p-4 pb-3">
+              <CardTitle className="text-lg font-medium flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-blue-700" /> 状态监测 Status
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-4">
+            <CardContent className="px-4 pb-4 space-y-3">
+              <div className="font-mono text-xs">MS6MT · 192.168.10.200 · 机器人 1</div>
+              <label className="flex gap-2 items-center text-sm">
+                <input type="checkbox" checked={jaw} disabled={!!ref.current}
+                  onChange={e => setJaw(e.target.checked)} /> 同时读取 J7 夹爪
+              </label>
+              <p className="text-xs text-slate-600">{jaw
+                ? "连接时临时获取控制权，仅监测，断开释放。点动不可用。"
+                : "连接仅读取 J1–J6，不申请控制权，不上电。未读取夹指时隐藏指尖。"}</p>
               <Button
-                className="w-full bg-blue-600 hover:bg-blue-700 text-white"
+                className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-full py-6 text-lg"
                 onClick={() => (ref.current ? end() : connect())}
               >
+                {ref.current ? <Square className="w-5 h-5 mr-2" /> : <Play className="w-5 h-5 mr-2" />}
                 {ref.current ? "断开连接" : "连接并读取状态"}
               </Button>
               <dl className="grid grid-cols-2 gap-3 text-sm">
@@ -276,12 +317,13 @@ export default function MS6MTJog({ name }: { name: string }) {
               <div className="text-sm break-words">
                 报警 ·{" "}
                 {state
-                  ? state.alarms.length
+                  ? jaw ? "此模式未读取" : state.alarms.length
                     ? state.alarms.join(" / ")
                     : "未返回报警"
                   : "待读取"}
               </div>
-              {state && !state.enabled && (
+              {jaw && <p className="text-sm">J7 夹爪开度　{state?.gap == null ? "—" : state.gap.toFixed(1) + " mm"} {state?.jaw_warning}</p>}
+              {state && !state.enabled && !jaw && (
                 <p className="rounded-md border p-3 text-sm">
                   本次服务仅开放只读连接。获取控制权、上下电及点动已锁定。
                 </p>
@@ -294,6 +336,9 @@ export default function MS6MTJog({ name }: { name: string }) {
               {state?.message && (
                 <p className="text-sm font-semibold">{state.message}</p>
               )}
+              <details className="border-t border-sky-200 pt-2">
+              <summary className="text-sm cursor-pointer">控制权与伺服电源{!state?.enabled ? " · 已锁定" : ""}</summary>
+              <div className="space-y-2 pt-2">
               {state?.enabled && !state.owned && (
                 <Input
                   aria-label="控制权确认"
@@ -335,15 +380,17 @@ export default function MS6MTJog({ name }: { name: string }) {
                   下电
                 </Button>
               </div>
+              </div>
+              </details>
             </CardContent>
           </Card>
-          <Card className="bg-sky-50/70 border-sky-300 text-slate-800">
-            <CardHeader>
-              <CardTitle className="flex gap-2 items-center">
-                <Settings2 /> 关节点动
+          <Card className="shrink-0 bg-sky-100 border-sky-300 text-slate-800">
+            <CardHeader className="p-4 pb-3">
+              <CardTitle className="text-lg font-medium flex gap-2 items-center">
+                <Settings2 className="w-5 h-5 text-teal-700" /> 关节控制 Joint control
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-5">
+            <CardContent className="px-4 pb-4 space-y-5">
               <div className="grid grid-cols-2 gap-4">
                 <label className="text-sm">
                   单步角度
@@ -407,11 +454,11 @@ export default function MS6MTJog({ name }: { name: string }) {
                   return (
                     <div
                       key={i}
-                      className="flex items-center gap-3 py-3 border-b border-sky-200"
+                      className="flex items-center gap-2 py-1 border-b border-sky-200"
                     >
                       <strong>J{i + 1}</strong>
                       <div className="flex-1 min-w-0">
-                        <div className="font-mono text-lg">
+                        <div className="font-mono text-sm">
                           {angle != null ? degrees(angle) : "—"}
                         </div>
                         <div className="text-xs">
@@ -440,7 +487,9 @@ export default function MS6MTJog({ name }: { name: string }) {
               )}
             </CardContent>
           </Card>
-        </div>
+            </aside>
+          }
+        />
         <Dialog
           open={!!pending}
           onOpenChange={(open) => {

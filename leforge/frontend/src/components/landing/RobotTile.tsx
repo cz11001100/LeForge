@@ -1,6 +1,5 @@
-import { Link } from "react-router-dom";
 import React, { useState } from "react";
-import { Bot, Box, Boxes, Scale, Settings, Trash2 } from "lucide-react";
+import { Bot, Scale, Settings, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -54,26 +53,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
         </span>
         <h3 className="font-semibold text-lg tracking-tight text-left whitespace-nowrap min-[1800px]:text-[15px]">机器人 Robot</h3>
         <div className="ml-auto flex items-center gap-1 min-w-0">
-          {robot?.model === "ms6mt" ? (
-            <>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button asChild variant="ghost" size="icon" className="h-7 w-7 text-slate-700 hover:text-slate-900">
-                    <Link to="/teleoperation?simulation=ms6mt" aria-label="Simulation"><Box className="h-4 w-4" /></Link>
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>离线仿真 Simulation</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button asChild variant="ghost" size="icon" className="h-7 w-7 text-slate-700 hover:text-slate-900">
-                    <Link to={"/teleoperation?twin=" + encodeURIComponent(robot.name)} aria-label="数字孪生"><Boxes className="h-4 w-4" /></Link>
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>数字孪生 · 单向同步</TooltipContent>
-              </Tooltip>
-            </>
-          ) : (
+          {robot?.model !== "ms6mt" && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button

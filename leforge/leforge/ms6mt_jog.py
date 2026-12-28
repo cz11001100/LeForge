@@ -9,7 +9,7 @@ import time
 from fastapi import WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 
-from .ms6mt_panel import Panel, _LOCAL, friendly, router
+from .ms6mt_panel import Panel, Twin, _LOCAL, friendly, router
 from lerobot.robots.ms6mt.robot import checked
 
 STEPS = (.1, .2, .5)
@@ -261,7 +261,7 @@ class Manual:
         self.message = f"J{axis} 到位，反馈 {actual[axis-1]:.3f}°。"
 
 
-async def _commands(ws, arm):
+async def _commands(ws, arm, twin=None):
     inbox = asyncio.Queue(maxsize=1)
     closed = asyncio.Event()
     busy = False
@@ -296,9 +296,12 @@ async def _commands(ws, arm):
             status = await run_in_threadpool(arm.status)
             if closed.is_set():
                 break
+            if twin is not None:
+                # Same sample as the status panel. No gripper feedback on this channel.
+                status["bodies"] = twin.project([*status["pose"], None])
             await asyncio.wait_for(ws.send_json({"state":status}),1)
             try:
-                cmd = await asyncio.wait_for(inbox.get(),.35)
+                cmd = await asyncio.wait_for(inbox.get(), .06 if twin is not None and not arm.owned else .35)
             except asyncio.TimeoutError:
                 continue
             if closed.is_set() or time.monotonic()-last_seen > LEASE:
@@ -346,11 +349,13 @@ async def session(ws: WebSocket, name: str):
         record = get_robot_record(name) if is_valid_robot_name(name) else None
         if not record or record.get("model")!="ms6mt":
             raise Refused("请选择已保存的 MS6MT。")
-        if await asyncio.wait_for(ws.receive_text(),5) != "read":
+        mode = await asyncio.wait_for(ws.receive_text(),5)
+        if mode not in ("read", "read-twin"):
             raise Refused("请重新连接。")
+        twin = await run_in_threadpool(Twin) if mode == "read-twin" else None
         await run_in_threadpool(panel.start,{"mode":"read"})
         arm = await run_in_threadpool(Manual,panel)
-        await _commands(ws,arm)
+        await _commands(ws,arm,twin)
     except WebSocketDisconnect:
         pass
     except Exception as exc:

@@ -179,6 +179,51 @@ export function createScene(canvas: HTMLCanvasElement, twin = false) {
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
   resize();
+  // Preview cameras share the main WebGL context, geometry and physics frame.
+  const views: View[] = ["工作台", "俯视", "腕部"];
+  const previews = views.map((v) => {
+    const c = new T.PerspectiveCamera(v === "腕部" ? 78 : 40, 4 / 3, .008, 30);
+    c.up.set(0, 0, 1);
+    if (v === "俯视") {
+      c.position.set(0, -.241, 1.96);
+      c.lookAt(0, -.24, 0);
+    } else {
+      c.position.set(1.03, -1.87, 1.17);
+      c.lookAt(0, -.24, .31);
+    }
+    return c;
+  });
+  function wrist(c: T.PerspectiveCamera) {
+    const palm = nodes[6];
+    c.position.copy(new T.Vector3(0, -.044, -.092).applyQuaternion(palm.quaternion)).add(palm.position);
+    c.up.copy(new T.Vector3(0, -1, 0).applyQuaternion(palm.quaternion));
+    c.lookAt(new T.Vector3(0, .125, 0).applyQuaternion(palm.quaternion).add(palm.position));
+  }
+  let feeds: (CanvasRenderingContext2D | null)[] = [];
+  let lastPreview = 0;
+  function drawPreviews() {
+    const now = performance.now();
+    if (!feeds.length || now - lastPreview < 125 || document.hidden) return;
+    lastPreview = now;
+    const width = Math.min(400, canvas.width, Math.floor(canvas.height * 4 / 3));
+    const height = Math.floor(width * .75);
+    if (height < 1) return;
+    const ratio = renderer.getPixelRatio();
+    renderer.setViewport(0, 0, width / ratio, height / ratio);
+    renderer.setScissor(0, 0, width / ratio, height / ratio);
+    renderer.setScissorTest(true);
+    try {
+      wrist(previews[2]);
+      feeds.forEach((ctx, i) => {
+        if (!ctx) return;
+        renderer.render(world, previews[i]);
+        ctx.drawImage(canvas, 0, canvas.height - height, width, height, 0, 0, ctx.canvas.width, ctx.canvas.height);
+      });
+    } finally {
+      renderer.setScissorTest(false);
+      renderer.setViewport(0, 0, canvas.width / ratio, canvas.height / ratio);
+    }
+  }
   function draw() {
     if (frame) {
       [...nodes, ...cubes].forEach((node, i) => {
@@ -188,22 +233,8 @@ export function createScene(canvas: HTMLCanvasElement, twin = false) {
         node.position.set(x, y, z);
         node.quaternion.set(a, b, c, w);
       });
-      if (view === "腕部") {
-        const palm = nodes[6];
-        camera.position
-          .copy(
-            new T.Vector3(0, -0.044, -0.092).applyQuaternion(palm.quaternion),
-          )
-          .add(palm.position);
-        camera.up.copy(
-          new T.Vector3(0, -1, 0).applyQuaternion(palm.quaternion),
-        );
-        camera.lookAt(
-          new T.Vector3(0, 0.125, 0)
-            .applyQuaternion(palm.quaternion)
-            .add(palm.position),
-        );
-      }
+      if (view === "腕部") wrist(camera);
+      drawPreviews();
     }
     if (controls.enabled) {
       camera.up.set(0, 0, 1);
@@ -215,6 +246,9 @@ export function createScene(canvas: HTMLCanvasElement, twin = false) {
   return {
     loaded,
     adjust,
+    setPreviews: (targets: (HTMLCanvasElement | null)[]) => {
+      feeds = targets.map(el => el?.getContext("2d") ?? null);
+    },
     apply: (data: Pick<SimFrame, "bodies">) => {
       frame = data;
     },

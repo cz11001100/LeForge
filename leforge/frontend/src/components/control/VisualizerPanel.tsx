@@ -11,6 +11,7 @@ interface VisualizerPanelProps {
   /** Page heading; REAL uses 遥操作 Teleoperation, SIM uses 仿真 Simulation. */
   title?: string;
   /** Optional content rendered as a column beside the 3D viewer (e.g. a camera panel). */
+  viewer?: React.ReactNode;
   rightSlot?: React.ReactNode;
   /** Optional controls rendered on the right side of the header row. */
   headerExtra?: React.ReactNode;
@@ -20,6 +21,7 @@ const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
   onGoBack,
   className,
   title = "遥操作 Teleoperation",
+  viewer,
   rightSlot,
   headerExtra,
 }) => {
@@ -46,7 +48,7 @@ const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
           {headerExtra && <div className="ml-auto flex items-center gap-2">{headerExtra}</div>}
         </div>
         <div className="flex-1 bg-sky-50 rounded border border-sky-200 min-h-[50vh] lg:min-h-0">
-          <UrdfViewer />
+          {viewer ?? <UrdfViewer />}
         </div>
       </div>
       {rightSlot && (

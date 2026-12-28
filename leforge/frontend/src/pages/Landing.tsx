@@ -153,12 +153,19 @@ const Landing = () => {
     ? selectedRecord.name : null;
   const { toast } = useToast();
 
-  const handleSimTeleop = useCallback(
-    () => startSimTeleoperation({ baseUrl, fetchWithHeaders, navigate, toast }, selectedRecord),
-    [baseUrl, fetchWithHeaders, navigate, toast, selectedRecord],
-  );
-
   const [simModel, setSimModel] = useState<string>(() => getSimRobotModel());
+  const customSim = worldMode === "sim" && simModel !== "so101";
+  const handleSimTeleop = () => {
+    if (simModel === "ms6mt") {
+      navigate("/simulation", { state: { simModel } });
+      return;
+    }
+    if (simModel !== "so101") {
+      toast({ title: "当前型号尚未提供仿真模型" });
+      return;
+    }
+    void startSimTeleoperation({ baseUrl, fetchWithHeaders, navigate, toast }, selectedRecord);
+  };
   const handleSimModelChange = useCallback((model: string) => {
     setSimModel(model);
     saveSimRobotModel(model);
@@ -173,7 +180,7 @@ const Landing = () => {
   useEffect(() => {
     const navState = location.state as { resumeDataset?: string; resumeTask?: string } | null;
     const resumeDatasetFromNav = navState?.resumeDataset;
-    if (isLoadingRobots || ms6mt) return;
+    if (isLoadingRobots || ms6mt || customSim) return;
     if (resumeDatasetFromNav && !resumeHandledRef.current && !datasetsLoading) {
       resumeHandledRef.current = true;
       setResumeRepoId(resumeDatasetFromNav);
@@ -192,7 +199,7 @@ const Landing = () => {
       setShowRecordingModal(true);
       window.history.replaceState({}, "");
     }
-  }, [location.state, datasetsLoading, isLoadingRobots, ms6mt]);
+  }, [location.state, datasetsLoading, isLoadingRobots, ms6mt, customSim]);
 
   useEffect(() => {
     landingMounted.current = true;
@@ -330,7 +337,7 @@ const Landing = () => {
   };
 
   const handleStartRecording = async () => {
-    if (ms6mt || isLoadingRobots) return;
+    if (ms6mt || customSim || isLoadingRobots) return;
     const robot = selectedRecord;
     const backend = effectiveRecordingBackend;
     const teleopMode = getRecordingMode(backend);
@@ -476,7 +483,11 @@ const Landing = () => {
               </span>
               数据集 Dataset
             </h3>
-            {ms6mt ? (
+            {customSim ? (
+              <Button variant="outline" onClick={() => toast({ title: "当前机型尚未接入此仿真流程" })}>
+                暂未适配
+              </Button>
+            ) : ms6mt ? (
               <MS6MTPicker robot={ms6mt} kind="dataset" />
             ) : (
             <DatasetPicker
@@ -516,7 +527,11 @@ const Landing = () => {
               </span>
               续录 Resume
             </h3>
-            {ms6mt ? (
+            {customSim ? (
+              <Button variant="outline" onClick={() => toast({ title: "当前机型尚未接入此仿真流程" })}>
+                暂未适配
+              </Button>
+            ) : ms6mt ? (
               <MS6MTPicker robot={ms6mt} kind="resume" />
             ) : (
             <ResumeDatasetPicker
@@ -555,6 +570,7 @@ const Landing = () => {
               模型 Model
             </h3>
             <Button
+              disabled={customSim} title={customSim ? "当前机型暂不支持仿真训练" : undefined}
               onClick={handleTrainingClick}
               className="w-full bg-green-600 hover:bg-green-700 text-white"
             >
@@ -568,7 +584,11 @@ const Landing = () => {
               </span>
               部署 Deploy
             </h3>
-            {ms6mt ? (
+            {customSim ? (
+              <Button variant="outline" onClick={() => toast({ title: "当前机型尚未接入此仿真流程" })}>
+                暂未适配
+              </Button>
+            ) : ms6mt ? (
               <MS6MTPicker robot={ms6mt} kind="deploy" />
             ) : (
             <Popover
@@ -633,7 +653,11 @@ const Landing = () => {
               </span>
               评估 Evaluation
             </h3>
-            {ms6mt ? (
+            {customSim ? (
+              <Button variant="outline" onClick={() => toast({ title: "当前机型尚未接入此仿真流程" })}>
+                暂未适配
+              </Button>
+            ) : ms6mt ? (
               <MS6MTPicker robot={ms6mt} kind="evaluation" />
             ) : (
             <Popover
@@ -695,7 +719,7 @@ const Landing = () => {
       <Footer />
 
       <EvaluationModal
-        open={!ms6mt && evalModalOpen}
+        open={!ms6mt && !customSim && evalModalOpen}
         onOpenChange={setEvalModalOpen}
         job={evalJob}
         group={evalGroup ? evalGroup.members : undefined}
@@ -708,7 +732,7 @@ const Landing = () => {
       />
 
       <RecordingModal
-        open={!ms6mt && showRecordingModal}
+        open={!ms6mt && !customSim && showRecordingModal}
         onOpenChange={handleRecordingModalClose}
         robot={selectedRecord}
         datasetName={datasetName}
@@ -739,7 +763,7 @@ const Landing = () => {
 
       {deployJob ? (
         <InferenceModal
-          open={!ms6mt && deployModalOpen}
+          open={!ms6mt && !customSim && deployModalOpen}
           onOpenChange={setDeployModalOpen}
           robot={selectedRecord}
           jobId={deployJob.id}
