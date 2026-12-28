@@ -16,6 +16,20 @@
 
 ---
 
+## [2026-12-28]
+
+### 变更
+
+- **仓库结构整理**：`sim/`（内置 MuJoCo 场景 + 被测试引用的脚本 + `view_sim.py`）整体挪入 `leforge/sim/`，根目录不再散落实验目录；`sim_runtime/sim_eval/ms6mt_sim/tests/install.sh` 与界面"内置场景"标签同步改路径
+- **SO-101 网格去重**：`frontend/dist` 不再重复入库 `public/so-101-urdf` 的 57MB STL 副本，服务器以 `/so-101-urdf` 路由直接指向 `frontend/public`（前端 URL 不变）
+- **ms6mt_leader 拆仓**：双臂主臂的 CAD/BOM/URDF 硬件资料迁至 `cz11001100/ms6mt-leader`（私有），与 LeForge 产品树隔离，为后续多机型导入铺路；`MS6MT.md` 移入 `docs/ms6mt.md`
+- **docs 整理**：`工作计划书及应用场景猜想.docx` 转为 `docs/work-plan.md`（Word 不可 diff，中文名在 Windows 检出易出问题）
+
+### 移除
+
+- 零引用的实验脚本 `sim/eval_policy.py`、`sim/run_demo.py`、`sim/online_training.py` 与 `sim/chunk_transition/`（历史可找回）
+- `leforge/CLAUDE.md`、`leforge/UPGRADE_0.7_CHECKLIST.md`（AI 工具遗留与已完成的 0.7 升级清单）
+
 ## [2026-12-11]
 
 ### 变更

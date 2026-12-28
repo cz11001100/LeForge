@@ -74,7 +74,7 @@ def test_grasp_task_opt_in_and_validation(tmp_path):
 
 
 def test_shifted_frames_and_wrong_length_rejected(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "sim"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "leforge" / "sim"))
     from verify_three_camera import check_alignment
 
     frames = np.arange(10, dtype=np.uint8)[:, None, None, None]
@@ -141,7 +141,7 @@ def test_workbench_delivers_named_rgb_and_instruction(tmp_path, monkeypatch, tas
 
 
 def test_lift_camera_contract_and_splits(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "sim"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "leforge" / "sim"))
     from batch_three_camera import plan
 
     cfg = act_config()
@@ -164,7 +164,7 @@ def test_lift_camera_contract_and_splits(tmp_path, monkeypatch):
 
 
 def test_action_round_trip_and_target_identity(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "sim"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "leforge" / "sim"))
     from verify_three_camera import audit_normalization
 
     cfg = act_config()

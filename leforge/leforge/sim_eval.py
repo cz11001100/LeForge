@@ -15,7 +15,7 @@
 """Closed-loop simulation evaluation: lerobot-eval + EnvHub (MuJoCo).
 
 Runs in a subprocess because rendering needs its own process. The tabletop
-scene is vendored in this repo under ``sim/so101-tabletop-mujoco`` and is the
+scene is vendored in this repo under ``leforge/sim/so101-tabletop-mujoco`` and is the
 default environment (no Hub download); a Hub repo id or local path overrides it.
 MuJoCo renders offscreen through EGL on Linux (no X display needed) and through
 WGL on Windows; set MUJOCO_GL=glfw to render on a display instead.
@@ -55,9 +55,9 @@ _IS_WINDOWS = os.name == "nt"
 
 def available_environments() -> list[dict]:
     """Entries for the 环境仓库 picker: builtin scene, local scene dirs, Hub default."""
-    entries = [{"label": "内置场景（sim/so101-tabletop-mujoco）", "value": "", "kind": "builtin"}]
+    entries = [{"label": "内置场景（leforge/sim/so101-tabletop-mujoco）", "value": "", "kind": "builtin"}]
     repo_root = Path(__file__).resolve().parents[2]
-    sim_root = repo_root / "sim"
+    sim_root = repo_root / "leforge" / "sim"
     builtin = builtin_scene_dir()
     if builtin is not None:
         sim_root = builtin.parent
@@ -112,10 +112,10 @@ def create_local_environment(name: str) -> dict:
 
 
 def open_scene_in_viewer(value: str | None) -> dict:
-    """Launch sim/view_sim.py (MuJoCo window) on a local scene of this repo."""
+    """Launch leforge/sim/view_sim.py (MuJoCo window) on a local scene of this repo."""
     resolved = Path(resolve_env_path(value))
     repo_root = Path(__file__).resolve().parents[2]
-    sim_roots = [(repo_root / "sim").resolve()]
+    sim_roots = [(repo_root / "leforge" / "sim").resolve()]
     builtin = builtin_scene_dir()
     if builtin is not None:
         # 打包安装（uv tool）时 site-packages 旁边没有 sim/，但 ~/LeForge/sim 仍带着场景。
@@ -138,7 +138,7 @@ def open_scene_in_viewer(value: str | None) -> dict:
     if not _IS_WINDOWS and "DISPLAY" not in env:
         raise ValueError("当前 LeForge 进程没有图形显示（DISPLAY 未设置），无法打开 MuJoCo 窗口")
     viewer = next(
-        (p for p in (matched / "view_sim.py", repo_root / "sim" / "view_sim.py") if p.is_file()),
+        (p for p in (matched / "view_sim.py", repo_root / "leforge" / "sim" / "view_sim.py") if p.is_file()),
         None,
     )
     if viewer is None:

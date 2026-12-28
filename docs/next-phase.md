@@ -6,11 +6,11 @@
 
 | 目的 | 网页入口 | 对应代码或配置 |
 | --- | --- | --- |
-| 配置任务与判分 | 仿真录制、部署、运行时切换目标、仿真评测 | [layout.json](../sim/so101-tabletop-mujoco/layout.json) 的 `task.goals` 和 [env.py](../sim/so101-tabletop-mujoco/env.py) |
-| 复测泛化能力 | 模型 → 仿真评测 → 评测任务、起始随机种子、场景变体 | [variants.json](../sim/so101-tabletop-mujoco/variants.json)、[sim_eval.py](../leforge/leforge/sim_eval.py) |
-| 验证环境能否重复运行 | 本地命令行，不依赖模型 | [check_scene.py](../sim/check_scene.py) |
-| 验证无辅助抓球 | 仿真遥操作 → Sim expert，仿真录制可选红球或蓝球 | [视觉抓取规划](../leforge/leforge/sim_ball_grasp.py)、[批量验收](../sim/check_grasp.py) |
-| 三相机抓取试采与回放 | 本地命令行，同一摆位分别抓红、蓝球 | [小样本采集](../sim/pilot_three_camera.py)、[逐帧核对与物理回放](../sim/verify_three_camera.py) |
+| 配置任务与判分 | 仿真录制、部署、运行时切换目标、仿真评测 | [layout.json](../leforge/sim/so101-tabletop-mujoco/layout.json) 的 `task.goals` 和 [env.py](../leforge/sim/so101-tabletop-mujoco/env.py) |
+| 复测泛化能力 | 模型 → 仿真评测 → 评测任务、起始随机种子、场景变体 | [variants.json](../leforge/sim/so101-tabletop-mujoco/variants.json)、[sim_eval.py](../leforge/leforge/sim_eval.py) |
+| 验证环境能否重复运行 | 本地命令行，不依赖模型 | [check_scene.py](../leforge/sim/check_scene.py) |
+| 验证无辅助抓球 | 仿真遥操作 → Sim expert，仿真录制可选红球或蓝球 | [视觉抓取规划](../leforge/leforge/sim_ball_grasp.py)、[批量验收](../leforge/sim/check_grasp.py) |
+| 三相机抓取试采与回放 | 本地命令行，同一摆位分别抓红、蓝球 | [小样本采集](../leforge/sim/pilot_three_camera.py)、[逐帧核对与物理回放](../leforge/sim/verify_three_camera.py) |
 | 对齐相机、关节、单位 | 数据集转换 → 导入转换 → 字段映射与内容质检 | [SO-101 示例](../leforge/configs/so101-custom-hdf5.json)、[profile.py](../leforge/leforge/dataset_io/profile.py) |
 | 查找可疑帧 | 导入完成 → 查看异常位置 | [content_qc.py](../leforge/leforge/dataset_io/content_qc.py) 和目标数据集的 `meta/leforge_import.json` |
 
@@ -21,15 +21,15 @@
 ### 1. 验证任务、渲染与随机化
 
 ```bash
-python sim/check_scene.py --seed 1000 --out sim/out/check/scene.json
-python sim/check_scene.py --split holdout --task "place the red ball on the plate" --out sim/out/check/place.json
+python leforge/sim/check_scene.py --seed 1000 --out sim/out/check/scene.json
+python leforge/sim/check_scene.py --split holdout --task "place the red ball on the plate" --out sim/out/check/place.json
 ```
 
 脚本会执行本地场景目录的 `env.py`，只对受信任的场景使用 `--scene`。默认遍历 4 条指令和 5 个变体。每组用相同种子重置两次，各保持初始关节目标一步，检查观测空间、全黑画面、目标球、球位、关节、奖励、终止标志和三路图像摘要。任一组不一致时退出码非零。使用 128×96 低分辨率，完整策略的输入尺寸另由评测流程处理。
 
 Linux 无窗口测试可设 `MUJOCO_GL=egl`。可在具备 Mesa 软件渲染支持的机器上另加 `LIBGL_ALWAYS_SOFTWARE=1`，保存第二份报告。跨机比较先核对版本和种子，再按任务及变体对齐球位与关节，最后看图像摘要。驱动差异可能改变像素，需要复查对应画面。同机重复通过不能证明跨机一致。
 
-当前 [MJCF](../sim/so101-tabletop-mujoco/so101_tabletop.xml) 只有红蓝两球和一个固定托盘。四条指令共享这套几何模型，默认是抓红球。
+当前 [MJCF](../leforge/sim/so101-tabletop-mujoco/so101_tabletop.xml) 只有红蓝两球和一个固定托盘。四条指令共享这套几何模型，默认是抓红球。
 
 | 目标 | 指令示例 | 回合成功条件 |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ Linux 无窗口测试可设 `MUJOCO_GL=egl`。可在具备 Mesa 软件渲染支�
 在内置桌面仿真中选择 `Sim expert`。默认抓红球，录制蓝球时选 `grasp the blue ball`。专家根据首张顶视 RGB 图、相机标定、已知球径和初始关节角规划一次动作。夹爪降至球两侧，缓慢闭合，随后沿下降路径反向抬臂。规划器只发送六个关节目标。看不到球或无法到达时该回合失败，不读取球的真实坐标补救。旧版自定义场景缺少 `task.expert = "top_rgb"` 时仍使用原有的仿真状态规划器。
 
 ~~~bash
-python sim/check_grasp.py --split all --seed 5000 --episodes 100 --hold-seconds 4 --workers 6 --out sim/out/grasp-validation-5000.json
+python leforge/sim/check_grasp.py --split all --seed 5000 --episodes 100 --hold-seconds 4 --workers 6 --out sim/out/grasp-validation-5000.json
 ~~~
 
 每个变体和每种球色各运行 100 次。同一变体同一种子的两次抓取共用摆位，分别指定红球和蓝球。共 500 组摆位、1,000 个回合，其中 400 回合属于留出变体。命令只渲染定位所需的首帧，保留完整物理步进。内存有限时使用默认的单进程。Linux 无显卡环境可设置 `MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1`。
@@ -60,11 +60,11 @@ python sim/check_grasp.py --split all --seed 5000 --episodes 100 --hold-seconds 
 在项目根目录使用 LeForge 的 Python 环境。以下命令只访问本地文件，输出目录或报告文件须使用新名称。第一条命令按三个训练变体、两种球色、每组 200 次采集，共尝试 1,200 回合。最后两条命令分别运行新摆位测试和已知难例所在的回归组，均要求稳定 300 个控制步。显存不足时可改用 `--device cpu`，内存不足时可降低 `--workers`。
 
 ~~~bash
-python sim/collect_grasp.py --seed 12000 --episodes 200 --hold-seconds 10 --workers 6 --out sim/out/my-run/demos
-python sim/train_grasp_act.py --data sim/out/my-run/demos --device cuda --steps 20000 --out sim/out/my-run/model
-python sim/export_grasp.py --data sim/out/my-run/demos --out sim/out/my-run/lerobot
-python sim/compare_grasp_act.py --model sim/out/my-run/model --seed 60000 --episodes 100 --hold-seconds 10 --split all --workers 6 --out sim/out/my-run/paired.json
-python sim/compare_grasp_act.py --model sim/out/my-run/model --seed 50000 --episodes 30 --hold-seconds 10 --split all --workers 6 --out sim/out/my-run/long.json
+python leforge/sim/collect_grasp.py --seed 12000 --episodes 200 --hold-seconds 10 --workers 6 --out sim/out/my-run/demos
+python leforge/sim/train_grasp_act.py --data sim/out/my-run/demos --device cuda --steps 20000 --out sim/out/my-run/model
+python leforge/sim/export_grasp.py --data sim/out/my-run/demos --out sim/out/my-run/lerobot
+python leforge/sim/compare_grasp_act.py --model sim/out/my-run/model --seed 60000 --episodes 100 --hold-seconds 10 --split all --workers 6 --out sim/out/my-run/paired.json
+python leforge/sim/compare_grasp_act.py --model sim/out/my-run/model --seed 50000 --episodes 30 --hold-seconds 10 --split all --workers 6 --out sim/out/my-run/long.json
 ~~~
 
 - 采集清单 `manifest.json` 记录全部尝试与判分。只有成功示教会保存 NPZ，包含首帧顶视 RGB、从图像估计的目标平面坐标、动作前关节读数和六轴绝对指令。可选的 LeRobot v3 导出保留原始关节和动作，`observation.environment_state` 包含视觉估计的初始 X、Y（米）和时间（秒）。新版还保存 `neighbor_side`。1 和 −1 分别表示普通规划建议翻腕和常规方向，0 表示未检出旁球。远端近邻的实际抓姿另有标签。旧版三维观测仍可单独训练，新旧格式不能混在同一批。原始首帧保留在 NPZ 中，导出数据没有逐帧视频。
@@ -91,17 +91,17 @@ python -m leforge.sim_eval_runtime --policy-path sim/out/my-run/model --run-dir 
 ~~~bash
 run=sim/out/my-grasp-v5
 base=sim/out/grasp-act/model-v4b
-python sim/grasp_cases.py --seed 150000 --count 1200 --out "$run/train.json"
-python sim/grasp_cases.py --seed 300000 --count 150 --out "$run/validation.json"
-python sim/grasp_cases.py --seed 400000 --count 300 --out "$run/stress.json"
-python sim/collect_grasp.py --seed 120000 --episodes 250 --extra-cases "$run/train.json" --hold-seconds 10 --workers 6 --straight-lift --fallback-twist -33 --out "$run/demos"
-OMP_NUM_THREADS=1 python sim/train_grasp_act.py --data "$run/demos" --device cuda --steps 30000 --noise 0.035 --seed 42 --out "$run/specialist"
-python sim/compare_grasp_act.py --model "$run/specialist" --cases "$run/validation.json" --hold-seconds 10 --workers 6 --out "$run/val.json"
-python sim/bundle_grasp_act.py --specialist "$run/specialist" --ordinary "$base" --out "$run/act-v5"
-python sim/compare_grasp_act.py --model "$base" --cases "$run/stress.json" --hold-seconds 10 --workers 6 --out "$run/old300.json"
-python sim/compare_grasp_act.py --model "$run/act-v5" --cases "$run/stress.json" --hold-seconds 10 --workers 6 --baseline "$run/old300.json" --out "$run/final300.json"
-python sim/compare_grasp_act.py --model "$base" --split all --seed 600000 --episodes 100 --hold-seconds 10 --workers 10 --out "$run/old1000.json"
-python sim/compare_grasp_act.py --model "$run/act-v5" --split all --seed 600000 --episodes 100 --hold-seconds 10 --workers 10 --baseline "$run/old1000.json" --out "$run/final1000.json"
+python leforge/sim/grasp_cases.py --seed 150000 --count 1200 --out "$run/train.json"
+python leforge/sim/grasp_cases.py --seed 300000 --count 150 --out "$run/validation.json"
+python leforge/sim/grasp_cases.py --seed 400000 --count 300 --out "$run/stress.json"
+python leforge/sim/collect_grasp.py --seed 120000 --episodes 250 --extra-cases "$run/train.json" --hold-seconds 10 --workers 6 --straight-lift --fallback-twist -33 --out "$run/demos"
+OMP_NUM_THREADS=1 python leforge/sim/train_grasp_act.py --data "$run/demos" --device cuda --steps 30000 --noise 0.035 --seed 42 --out "$run/specialist"
+python leforge/sim/compare_grasp_act.py --model "$run/specialist" --cases "$run/validation.json" --hold-seconds 10 --workers 6 --out "$run/val.json"
+python leforge/sim/bundle_grasp_act.py --specialist "$run/specialist" --ordinary "$base" --out "$run/act-v5"
+python leforge/sim/compare_grasp_act.py --model "$base" --cases "$run/stress.json" --hold-seconds 10 --workers 6 --out "$run/old300.json"
+python leforge/sim/compare_grasp_act.py --model "$run/act-v5" --cases "$run/stress.json" --hold-seconds 10 --workers 6 --baseline "$run/old300.json" --out "$run/final300.json"
+python leforge/sim/compare_grasp_act.py --model "$base" --split all --seed 600000 --episodes 100 --hold-seconds 10 --workers 10 --out "$run/old1000.json"
+python leforge/sim/compare_grasp_act.py --model "$run/act-v5" --split all --seed 600000 --episodes 100 --hold-seconds 10 --workers 10 --baseline "$run/old1000.json" --out "$run/final1000.json"
 ~~~
 
 逐条执行评测。存在失败回合时仍会保存 JSON，进程以 1 退出。`held` 要求连续夹持达标，`held_clean` 再加碰撞和两项位移限制。`--baseline` 核对版本、保持时间、辅助状态、每个回合的初始球位和 RGB 哈希。两个报告均含初始关节哈希时也检查关节。`paired` 给出新增通过、退步以及两版均通过或均失败的回合数。
@@ -126,27 +126,27 @@ export PYTHONPATH="$PWD:$PWD/leforge:$PWD/lerobot/src:$PWD/sim"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 HF_HUB_OFFLINE=1
 run=sim/out/reproduce-grasp-v7
 base=sim/out/grasp-act/model-v4b
-python sim/grasp_cases.py --seed 710000 --count 1000 --out "$run/forward.json"
-python sim/collect_grasp.py --episodes 0 --extra-cases "$run/forward.json" --forward-grasps --hold-seconds 20 --workers 6 --out "$run/demos"
-python sim/train_grasp_act.py --data "$run/demos" --device cuda --steps 30000 --noise 0.035 --yaw-range 25 --seed 42 --out "$run/forward-model"
-python sim/grasp_cases.py --extended --seed 1200000 --count 1400 --out "$run/reach-train.json"
-python sim/collect_grasp.py --episodes 0 --extra-cases "$run/reach-train.json" --extended --hold-seconds 20 --workers 6 --out "$run/reach-demos"
-python sim/train_grasp_act.py --data "$run/reach-demos" --device cuda --steps 30000 --noise 0.035 --yaw-range 75 --seed 42 --out "$run/reach-model"
-python sim/bundle_grasp_act.py --specialist "$run/forward-model" --ordinary "$base" --extended "$run/reach-model" --out "$run/act-v7b"
-python sim/bundle_grasp_act.py --specialist "$run/forward-model" --ordinary "$base" --extended "$run/reach-model" --lateral-clearance --out "$run/act-v7c"
-python sim/export_grasp.py --data "$run/reach-demos" --out "$run/reach-lerobot"
-python sim/verify_grasp_export.py --data "$run/reach-demos" --dataset "$run/reach-lerobot"
+python leforge/sim/grasp_cases.py --seed 710000 --count 1000 --out "$run/forward.json"
+python leforge/sim/collect_grasp.py --episodes 0 --extra-cases "$run/forward.json" --forward-grasps --hold-seconds 20 --workers 6 --out "$run/demos"
+python leforge/sim/train_grasp_act.py --data "$run/demos" --device cuda --steps 30000 --noise 0.035 --yaw-range 25 --seed 42 --out "$run/forward-model"
+python leforge/sim/grasp_cases.py --extended --seed 1200000 --count 1400 --out "$run/reach-train.json"
+python leforge/sim/collect_grasp.py --episodes 0 --extra-cases "$run/reach-train.json" --extended --hold-seconds 20 --workers 6 --out "$run/reach-demos"
+python leforge/sim/train_grasp_act.py --data "$run/reach-demos" --device cuda --steps 30000 --noise 0.035 --yaw-range 75 --seed 42 --out "$run/reach-model"
+python leforge/sim/bundle_grasp_act.py --specialist "$run/forward-model" --ordinary "$base" --extended "$run/reach-model" --out "$run/act-v7b"
+python leforge/sim/bundle_grasp_act.py --specialist "$run/forward-model" --ordinary "$base" --extended "$run/reach-model" --lateral-clearance --out "$run/act-v7c"
+python leforge/sim/export_grasp.py --data "$run/reach-demos" --out "$run/reach-lerobot"
+python leforge/sim/verify_grasp_export.py --data "$run/reach-demos" --dataset "$run/reach-lerobot"
 ~~~
 
 对照组使用与 v7a 相同的首帧、初始关节、种子、目标和场景参数。若原机和当前机器的渲染不同，请在同一台机器上依次运行两个模型。评测中出现失败回合时会保存报告并返回 1，逐条执行命令。单独检查报告是否完整。
 
 ~~~bash
-python sim/compare_grasp_act.py --model sim/out/grasp-act/v7/act-v7a --seed 1100000 --episodes 30 --split all --hold-seconds 20 --workers 10 --out "$run/current-300.json"
-python sim/compare_grasp_act.py --model "$run/act-v7b" --seed 1100000 --episodes 30 --split all --hold-seconds 20 --workers 10 --baseline "$run/current-300.json" --out "$run/paired-300.json"
-python sim/compare_grasp_act.py --model "$run/act-v7c" --seed 1100000 --episodes 30 --split all --hold-seconds 20 --workers 5 --baseline "$run/paired-300.json" --out "$run/lateral-300.json"
-python sim/grasp_cases.py --seed 910000 --count 400 --out "$run/far.json"
-python sim/compare_grasp_act.py --model "$run/act-v7b" --cases "$run/far.json" --hold-seconds 20 --workers 8 --out "$run/far-400.json"
-python sim/compare_grasp_act.py --model "$run/act-v7c" --seed 1300000 --episodes 100 --split all --hold-seconds 20 --workers 10 --out "$run/fresh-1000.json"
+python leforge/sim/compare_grasp_act.py --model sim/out/grasp-act/v7/act-v7a --seed 1100000 --episodes 30 --split all --hold-seconds 20 --workers 10 --out "$run/current-300.json"
+python leforge/sim/compare_grasp_act.py --model "$run/act-v7b" --seed 1100000 --episodes 30 --split all --hold-seconds 20 --workers 10 --baseline "$run/current-300.json" --out "$run/paired-300.json"
+python leforge/sim/compare_grasp_act.py --model "$run/act-v7c" --seed 1100000 --episodes 30 --split all --hold-seconds 20 --workers 5 --baseline "$run/paired-300.json" --out "$run/lateral-300.json"
+python leforge/sim/grasp_cases.py --seed 910000 --count 400 --out "$run/far.json"
+python leforge/sim/compare_grasp_act.py --model "$run/act-v7b" --cases "$run/far.json" --hold-seconds 20 --workers 8 --out "$run/far-400.json"
+python leforge/sim/compare_grasp_act.py --model "$run/act-v7c" --seed 1300000 --episodes 100 --split all --hold-seconds 20 --workers 10 --out "$run/fresh-1000.json"
 ~~~
 
 20 秒验收要求 600 个连续控制步双侧带力夹持，球心抬升至少 50 mm、速度不超过 20 mm/s。批量评测保留最多 280 步用于接近、夹取和稳定。辅助、状态修正和 MuJoCo 警告都判失败。`held_clean` 再要求非球碰撞计数为零，保持阶段球心漂移、邻球全程水平位移均不超过 5 mm。碰到邻球的回合单独统计为 `other_ball_contact_episodes`。同一回合会记录达到 10 秒时的结果，限于前 580 步，后续滑落仍会影响 20 秒判分。1,000 回合由 500 组摆位分别抓红、蓝球构成，包含 400 个留出变体回合。远端专项集中在 center，单独列出。
@@ -172,8 +172,8 @@ export MUJOCO_GL=egl HF_HUB_OFFLINE=1
 export HF_DATASETS_CACHE="$(mktemp -d)"
 core=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
 run=sim/out/reproduce-three-camera
-nice -n 15 taskset -c "$core" python sim/pilot_three_camera.py --out "$run" --seed 1400000
-nice -n 15 taskset -c "$core" python sim/verify_three_camera.py "$run"
+nice -n 15 taskset -c "$core" python leforge/sim/pilot_three_camera.py --out "$run" --seed 1400000
+nice -n 15 taskset -c "$core" python leforge/sim/verify_three_camera.py "$run"
 ~~~
 
 本机已有结果位于 `sim/out/grasp-act/three-camera-pilot/`。训练输入只取 `dataset/`。本次试采专用于验证，不并入后续训练或独立验收。顶、侧、腕相机分别为 `up → top`、`side → front`、`wrist → wrist_cam`。按名称读取，显示顺序不能决定网络的输入顺序。每行保存动作前状态、同一步的三路 RGB 和随后发送的六维绝对关节目标。前五维为度，夹爪为 0–100。种子、初始物理状态、阶段、哈希与重放诊断单独存放。
@@ -184,10 +184,10 @@ nice -n 15 taskset -c "$core" python sim/verify_three_camera.py "$run"
 
 #### 云端三相机预检
 
-[三相机预检脚本](../sim/cloud_three_camera.py)的 `pack` 只在本地创建独立代码包。它按文件清单打包当前工作树中的试采、核验、场景资源及补丁版 LeRobot，排除 SSH 配置、模型、历史示教和 Git 数据库。源版本记录在 `source-revision.txt` 中。旧的 `cloud_grasp.py run` 会启动 v7b 训练及批量评测，不能用于此步骤。
+[三相机预检脚本](../leforge/sim/cloud_three_camera.py)的 `pack` 只在本地创建独立代码包。它按文件清单打包当前工作树中的试采、核验、场景资源及补丁版 LeRobot，排除 SSH 配置、模型、历史示教和 Git 数据库。源版本记录在 `source-revision.txt` 中。旧的 `cloud_grasp.py run` 会启动 v7b 训练及批量评测，不能用于此步骤。
 
 ~~~bash
-python sim/cloud_three_camera.py pack --out sim/out/grasp-act/three-camera-cloud/pilot.tar.gz
+python leforge/sim/cloud_three_camera.py pack --out sim/out/grasp-act/three-camera-cloud/pilot.tar.gz
 ~~~
 
 实例和上传范围确认后，在云端持久化目录下新建工作目录，核对包的 SHA-256 后再解压。使用兼容的 Python 3.12 独立环境，确保安装了包内 LeRobot 的发行元数据以及试采依赖。先用 `nvidia-smi` 和 `df -h .` 核对设备、空间和挂载点。在解压根目录运行以下检查。
@@ -196,17 +196,17 @@ python sim/cloud_three_camera.py pack --out sim/out/grasp-act/three-camera-cloud
 export PYTHONPATH="$PWD:$PWD/leforge:$PWD/lerobot/src:$PWD/sim"
 export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl HF_HUB_OFFLINE=1
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-python sim/cloud_three_camera.py preflight
+python leforge/sim/cloud_three_camera.py preflight
 ~~~
 
 该命令仅重置场景并检查三张图像，同时核对 CUDA、MuJoCo 4.2.0、H.264 编码器和 NVIDIA EGL 渲染。预检不会启动试采、训练或批量评测。获准试采后再使用上一节的 `pilot_three_camera.py` 与 `verify_three_camera.py`，在同一设备上完成采集与校验。跨设备不要求 RGB 逐字节相同。开始批量任务前确认授权和存储预算。
 
 #### 云端 20 集配对验收
 
-[入口](../sim/series_three_camera.py)固定使用 center 变体的 1400001 至 1400010 号种子，每个摆位依次抓红球和蓝球。仅在云端明确执行以下命令才会开始采集。入口先检查 NVIDIA EGL，再逐对运行试采和原动作物理回放。它不会启动 ACT 训练。
+[入口](../leforge/sim/series_three_camera.py)固定使用 center 变体的 1400001 至 1400010 号种子，每个摆位依次抓红球和蓝球。仅在云端明确执行以下命令才会开始采集。入口先检查 NVIDIA EGL，再逐对运行试采和原动作物理回放。它不会启动 ACT 训练。
 
 ~~~bash
-python sim/series_three_camera.py --out series-1400001-1400010/pairs
+python leforge/sim/series_three_camera.py --out series-1400001-1400010/pairs
 ~~~
 
 每组有独立的 LeRobot v3 目录、采集清单和验收报告。已完成的组保存在 `pairs/progress.json`。两种任务可能共用一个视频分片，查看时按各自起始时间定位。不要将组内相同初态的不同颜色任务拆进训练和验证两个集合。试采和本轮 10 组摆位留作流程回归，后续独立验收另取种子。
@@ -222,18 +222,18 @@ python sim/series_three_camera.py --out series-1400001-1400010/pairs
 ~~~bash
 pairs=sim/out/grasp-act/three-camera-cloud/series-1400001-1400010/pairs
 work=$(mktemp -d)
-nice -n 15 taskset -c "$core" python sim/compare_grasp_views.py "$pairs" --out "$work/visibility.json"
-nice -n 15 taskset -c "$core" python sim/check_grasp_stats.py "$pairs" --out "$work/normalization.json"
-nice -n 15 taskset -c "$core" python sim/pilot_three_camera.py --seed 1400011 --lift-view --out "$work/pilot"
-nice -n 15 taskset -c "$core" python sim/verify_three_camera.py "$work/pilot"
+nice -n 15 taskset -c "$core" python leforge/sim/compare_grasp_views.py "$pairs" --out "$work/visibility.json"
+nice -n 15 taskset -c "$core" python leforge/sim/check_grasp_stats.py "$pairs" --out "$work/normalization.json"
+nice -n 15 taskset -c "$core" python leforge/sim/pilot_three_camera.py --seed 1400011 --lift-view --out "$work/pilot"
+nice -n 15 taskset -c "$core" python leforge/sim/verify_three_camera.py "$work/pilot"
 ~~~
 
-本地[试采报告](../sim/out/grasp-act/three-camera-lift/README.md)记录了视野收益、目标像素变小的代价和两组红蓝示教的实测结果。模型闭环成绩需在后续训练完成后另行评测。
+本地[试采报告](../leforge/sim/out/grasp-act/three-camera-lift/README.md)记录了视野收益、目标像素变小的代价和两组红蓝示教的实测结果。模型闭环成绩需在后续训练完成后另行评测。
 
-[第 4 步采集脚本](../sim/batch_three_camera.py)不带参数时仅输出计划。只在已授权的云端工作目录内执行下面的采集命令。固定 1500000 至 1500099 号摆位，尾号 9 留作验证，其他用于训练。按摆位写成独立的两集 LeRobot 数据集，初始球位和诊断信息在训练数据集之外。该步骤只做采集及写盘检查。批量物理重放、筛选、合并和训练另行开展。
+[第 4 步采集脚本](../leforge/sim/batch_three_camera.py)不带参数时仅输出计划。只在已授权的云端工作目录内执行下面的采集命令。固定 1500000 至 1500099 号摆位，尾号 9 留作验证，其他用于训练。按摆位写成独立的两集 LeRobot 数据集，初始球位和诊断信息在训练数据集之外。该步骤只做采集及写盘检查。批量物理重放、筛选、合并和训练另行开展。
 
 ~~~bash
-python sim/batch_three_camera.py --collect pairs
+python leforge/sim/batch_three_camera.py --collect pairs
 ~~~
 
 每组先写入独立临时目录，检查通过才改名。中断后以相同参数重跑，程序核对计划与已完成组的 SHA-256，跳过完整分组，保留未完成目录。关机前核对 `progress.json`、每组的 `checksums.json` 以及本地回传文件。按计划应有 90 个训练摆位和 10 个验证摆位，均与 1400000 至 1400011 的试采隔离。
@@ -248,11 +248,11 @@ dataset="$cache/local/so101_expert_grasp_merged_1206"
 prefix="$cache/outputs/train/imported_act_local_so101_expert_grasp_merged_1206_2026-12-08_19-58-33_s"
 models=("${prefix}5000/model" "${prefix}10000/model" "${prefix}15000/model")
 dst=sim/out/my-run/audit
-python sim/audit_grasp_demos.py --dataset "$dataset" --out "$dst/replay.json"
-python sim/audit_grasp_demos.py --dataset "$dataset" --sensitivity "$dst/replay.json" --workers 6 --out "$dst/sensitivity.json"
-python sim/audit_grasp_demos.py --dataset "$dataset" --visual-sync --sync-step 40 --out "$dst/sync40.json"
-python sim/audit_grasp_demos.py --dataset "$dataset" --device cuda --model "${models[@]}" --out "$dst/open.json"
-python sim/diagnose_grasp_act.py --model "${models[@]}" --device cuda --replan 10 100 --seed 2000 --episodes 30 --reference sim/out/my-run/model --out "$dst/closed.json"
+python leforge/sim/audit_grasp_demos.py --dataset "$dataset" --out "$dst/replay.json"
+python leforge/sim/audit_grasp_demos.py --dataset "$dataset" --sensitivity "$dst/replay.json" --workers 6 --out "$dst/sensitivity.json"
+python leforge/sim/audit_grasp_demos.py --dataset "$dataset" --visual-sync --sync-step 40 --out "$dst/sync40.json"
+python leforge/sim/audit_grasp_demos.py --dataset "$dataset" --device cuda --model "${models[@]}" --out "$dst/open.json"
+python leforge/sim/diagnose_grasp_act.py --model "${models[@]}" --device cuda --replan 10 100 --seed 2000 --episodes 30 --reference sim/out/my-run/model --out "$dst/closed.json"
 ~~~
 
 - 敏感性实验单独改变初始目标位置（±2 mm）或离线重放的夹爪闭合下限（28、32、34）。原文件和模型不变。三个数都是本场景 0–100 的开度指令，不能直接用于其他夹爪。
@@ -296,20 +296,20 @@ python -m leforge.dataset_io.cli import --source /data/source --preset custom_hd
 
 先用同一指令录制若干集，在查看器里对照首帧和动作曲线。按录制批次拆分训练与留出数据，保留来源、任务、种子和场景配置副本。用现有训练入口训练，在仿真评测里选同一指令。优先比较留出组的成功集数、总集数、抬升高度、碰撞和步数。
 
-路径 4、5、6 仍由 [run_rl_paths.py](../sim/run_rl_paths.py) 组织。路径 4 只复原首帧关节，路径 5 用离线数据训练 TDMPC，路径 6 把 rollout 加回训练集迭代。路径 5 和 6 需要核对 `next.reward`、图像键和尺寸。普通示教或转换出的 v3 数据不一定含奖励列。
+路径 4、5、6 仍由 [run_rl_paths.py](../leforge/sim/run_rl_paths.py) 组织。路径 4 只复原首帧关节，路径 5 用离线数据训练 TDMPC，路径 6 把 rollout 加回训练集迭代。路径 5 和 6 需要核对 `next.reward`、图像键和尺寸。普通示教或转换出的 v3 数据不一定含奖励列。
 
 建议将训练变体失败回合按未接触、未抬起、滑落、放置未稳定分类。经人工纠正或奖励筛选后再并入训练集。留出集只用于最终评测，若用过其中的样本调参或训练，应另建留出版本。每轮记录数据版本、父 checkpoint、场景配置、种子和新旧模型的分组成绩。
 
 ## 独立料框场景
 
-[料框 MJCF](../sim/so101-bin-mujoco/so101_bin.xml) 在独立目录中定义箱底、四壁和内腔。红球与蓝球各有一条放置指令。判分要求目标球先抬升至少 5 cm，脱离夹爪后完整落入内腔，接触箱底并连续稳定 5 步。训练和留出变体单独配置，留出组改变料框位置与朝向、球位、质量、摩擦和相机噪声。
+[料框 MJCF](../leforge/sim/so101-bin-mujoco/so101_bin.xml) 在独立目录中定义箱底、四壁和内腔。红球与蓝球各有一条放置指令。判分要求目标球先抬升至少 5 cm，脱离夹爪后完整落入内腔，接触箱底并连续稳定 5 步。训练和留出变体单独配置，留出组改变料框位置与朝向、球位、质量、摩擦和相机噪声。
 
 - 录制和部署使用仿真后端，选择 `put the red ball in the bin` 或 `put the blue ball in the bin`。录制使用键盘或主臂遥操作，选择的指令写入数据集。数据集回放通过该指令选择料框场景。
 - 仿真评测选择环境「SO-101 料框」以及对应任务。使用与策略训练一致的任务和相机。
 - 在命令行重跑环境与渲染检查，报告包含料框的 2 条指令与 3 个训练或留出变体。
 
 ```bash
-python sim/check_scene.py --scene sim/so101-bin-mujoco --out sim/out/check/bin.json
+python leforge/sim/check_scene.py --scene sim/so101-bin-mujoco --out sim/out/check/bin.json
 ```
 
 ## 增加数据来源和 v2.1 输出
@@ -352,14 +352,14 @@ ROS 示例映射为 `{"state_key":"/joint_states","action_key":"/joint_targets",
 在另一台机器用相同场景、种子和分组运行 `check_scene.py`。比较命令对齐任务与变体，输出关节角和物体位置的最大误差、成功标志和图像是否一致。默认容差为 0.01° 和 0.02 cm。超过物理容差会返回非零退出码。图像哈希单独报告，便于对照不同显卡驱动。
 
 ```bash
-python sim/transfer_check.py compare host-a.json host-b.json --out sim/out/transfer/comparison.json
+python leforge/sim/transfer_check.py compare host-a.json host-b.json --out sim/out/transfer/comparison.json
 ```
 
 使用两集已录制的真机 v3 数据拟合关节响应。状态和动作前五列为度，第六列为夹爪 0–100。动作必须是绝对关节目标。训练片段用有足够关节运动的空载轨迹，留出片段用另一段动作。脚本拟合位置增益、阻尼倍率和整数帧延迟，报告两集调整前后的逐关节 MAE 和 RMSE。拟合参数保存在报告中，使用前先复核留出误差和实际单位。
 
 ```bash
 uv pip install 'scipy>=1.15,<2'
-python sim/transfer_check.py fit --dataset /data/real_v3 --train 0 --holdout 1 --out sim/out/transfer/fit.json
+python leforge/sim/transfer_check.py fit --dataset /data/real_v3 --train 0 --holdout 1 --out sim/out/transfer/fit.json
 ```
 
 ## 仿真内在线 SAC
@@ -368,8 +368,8 @@ SAC 用仿真关节、夹爪与目标球位置作为输入，在训练变体采�
 
 ```bash
 uv pip install 'stable-baselines3>=2.7,<2.8'
-python sim/train_online.py --out sim/out/sac-bin --steps 20000 --export-episodes 8
-python sim/train_online.py --out sim/out/sac-bin --resume --steps 5000 --export-episodes 8
+python leforge/sim/train_online.py --out sim/out/sac-bin --steps 20000 --export-episodes 8
+python leforge/sim/train_online.py --out sim/out/sac-bin --resume --steps 5000 --export-episodes 8
 ```
 
 `report.json` 记录交互步数、梯度更新次数、基线与留出回合结果。导出的 v3 样本只来自训练变体，带顶视 RGB、绝对动作、任务、奖励和终止标志。元数据附有每集种子、场景变体和成功标记，可用于筛选训练样本。SAC 策略依赖仿真中的物体真值，导出的 v3 可进入既有离线训练流程。比较在线和离线策略时，应固定留出场景、种子及回合预算，并记录各策略使用的输入。

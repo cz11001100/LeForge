@@ -39,7 +39,7 @@ DEFAULT_TABLETOP_CAMERAS = {
 def builtin_scene_dir() -> Path | None:
     """The vendored tabletop scene, if this checkout or ~/LeForge carries it."""
     for root in (Path(__file__).resolve().parents[2], Path.home() / "LeForge"):
-        scene = root / "sim" / "so101-tabletop-mujoco"
+        scene = root / "leforge" / "sim" / "so101-tabletop-mujoco"
         if (scene / "env.py").is_file() and (scene / "so101_tabletop.xml").is_file():
             return scene
     return None

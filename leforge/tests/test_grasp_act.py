@@ -16,7 +16,7 @@ from lerobot.utils.constants import OBS_ENV_STATE, OBS_STATE
 
 @pytest.fixture
 def demos(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "sim"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "leforge" / "sim"))
     rows = []
     for i, length in enumerate((135, 139)):
         action = np.zeros((length, 6), dtype=np.float32)

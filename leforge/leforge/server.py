@@ -1824,7 +1824,7 @@ class SimEvalOptions(BaseModel):
     n_episodes: int = 10
     batch_size: int = 1
     seed: int = Field(default=1000, ge=0, le=2**32 - 1)
-    # Empty = the scene vendored in this repo (sim/so101-tabletop-mujoco);
+    # Empty = the scene vendored in this repo (leforge/sim/so101-tabletop-mujoco);
     # a Hub repo id or a local directory path overrides it.
     env_hub_path: str = ""
     task: str = ""
@@ -1946,7 +1946,7 @@ class SimEnvOpenBody(BaseModel):
 
 @app.post("/sim-eval/environments/open")
 def open_sim_environment(body: SimEnvOpenBody):
-    """Open a local scene in a MuJoCo window (sim/view_sim.py)."""
+    """Open a local scene in a MuJoCo window (leforge/sim/view_sim.py)."""
     from .sim_eval import open_scene_in_viewer
 
     try:
@@ -2991,6 +2991,15 @@ async def disable_html_cache(request: Request, call_next):
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
     return response
+
+
+# SO-101 URDF 网格单一来源在 frontend/public（dist 的拷贝只是 vite 本地产物，不入库）。
+# 必须挂在 SPA 的 "/" 之前，否则会被前端兜底吞掉。
+URDF_MESHES = Path(__file__).resolve().parent.parent / "frontend" / "public" / "so-101-urdf"
+if not URDF_MESHES.exists():
+    URDF_MESHES = FRONTEND_DIST / "so-101-urdf"
+if URDF_MESHES.exists():
+    app.mount("/so-101-urdf", StaticFiles(directory=str(URDF_MESHES)), name="urdf-meshes")
 
 
 # Serve the built frontend at /. Must be mounted last so API routes win.

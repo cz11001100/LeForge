@@ -23,7 +23,7 @@ GRIPPER = "gripper"
 # Per-tick caps at 30 Hz: 180 deg/s for the arm, 150 units/s for the gripper.
 DEFAULT_JOINT_STEP_DEG = 6.0
 DEFAULT_GRIPPER_STEP = 5.0
-# Action-unit bounds matching sim/so101-tabletop-mujoco/layout.json after
+# Action-unit bounds matching leforge/leforge/sim/so101-tabletop-mujoco/layout.json after
 # subtracting joint_offsets_deg; used when the scene layout cannot be read.
 FALLBACK_LIMITS: dict[str, tuple[float, float]] = {
     "shoulder_pan": (-109.27, 110.73),

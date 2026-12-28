@@ -32,7 +32,7 @@ export const JOINT_META: Record<JointName, JointMeta> = {
   gripper: { badge: "J6", label: "夹爪 Gripper", unit: "%" },
 };
 
-/** Action-unit bounds matching sim/so101-tabletop-mujoco/layout.json. */
+/** Action-unit bounds matching leforge/leforge/sim/so101-tabletop-mujoco/layout.json. */
 export const DEFAULT_JOINT_LIMITS: Record<JointName, [number, number]> = {
   shoulder_pan: [-109.27, 110.73],
   shoulder_lift: [-119.32, 100.68],

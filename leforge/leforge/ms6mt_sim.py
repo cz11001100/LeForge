@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 HOME = [-90., -90., -60., -120., 90., 0., 100.]
-SCENE = Path(__file__).resolve().parents[2] / "sim/ms6mt-tabletop-mujoco/scene.xml"
+SCENE = Path(__file__).resolve().parents[2] / "leforge/sim/ms6mt-tabletop-mujoco/scene.xml"
 CUBES = [(-.315,-.415),(-.155,-.54),(0,-.43),(-.114,-.305)]
 TRAY = [(.19,-.505),(.28,-.505),(.19,-.415),(.28,-.415)]
 

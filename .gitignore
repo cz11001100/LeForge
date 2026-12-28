@@ -80,3 +80,5 @@ node_modules/
 
 # 本地 agent 会话记忆，不入库
 /.workbuddy/
+# vite build 会把 public 拷进 dist，网格由 server 的 /so-101-urdf 路由直接服务 public，dist 副本不入库
+leforge/frontend/dist/so-101-urdf/

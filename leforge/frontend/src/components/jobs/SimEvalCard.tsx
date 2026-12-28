@@ -36,7 +36,7 @@ import CheckpointDropdown from "@/components/jobs/CheckpointDropdown";
 import { ModelVariant } from "@/lib/modelGroups";
 
 const SIM_EVAL_CONFIG_KEY = "leforge.simeval.config";
-// Empty string = the scene vendored in the repo (sim/so101-tabletop-mujoco),
+// Empty string = the scene vendored in the repo (leforge/sim/so101-tabletop-mujoco),
 // resolved by the backend; no Hub download needed.
 const DEFAULT_ENV_HUB = "";
 const LEGACY_ENV_HUB = "lerobot/so101-tabletop-mujoco";

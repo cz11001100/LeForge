@@ -556,10 +556,10 @@ then
 else
     warn "  [!] EGL 离屏渲染不可用 —— 仿真评测需设 MUJOCO_GL=glfw 并有 X 显示"
 fi
-if [[ -f "$ROOT/sim/so101-tabletop-mujoco/env.py" ]]; then
-    echo "  [OK] 内置仿真场景 sim/so101-tabletop-mujoco（仿真评测默认环境）"
+if [[ -f "$ROOT/leforge/sim/so101-tabletop-mujoco/env.py" ]]; then
+    echo "  [OK] 内置仿真场景 leforge/sim/so101-tabletop-mujoco（仿真评测默认环境）"
 else
-    warn "  [!] 仓库缺少 sim/ 场景目录 —— 仿真评测会改从 HuggingFace Hub 下载环境"
+    warn "  [!] 仓库缺少 leforge/sim/ 场景目录 —— 仿真评测会改从 HuggingFace Hub 下载环境"
 fi
 # import torch 成功 ≠ CUDA 能跑：cu126 轮子在 RTX 50 系（sm_120）上 import 正常，
 # 一跑 kernel 才报 no kernel image。这里真算一次矩阵乘才算数。
