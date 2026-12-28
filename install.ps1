@@ -316,12 +316,12 @@ if ($LocalRepo) {
         Check "MuJoCo 仿真评测"                    "import mujoco, gymnasium"
         Check "Windows 摄像头枚举（pygrabber）"    "import pygrabber.dshow_graph"
 
-        # 内置仿真场景：sim/ 必须跟代码在一起，否则仿真评测只剩 Hub 下载一条路。
+        # 内置仿真场景：leforge/sim/ 必须跟代码在一起，否则仿真评测只剩 Hub 下载一条路。
         $SceneProbe = Join-Path $env:TEMP "leforge-scene-probe.py"
         @'
 from leforge.sim_eval import builtin_scene_dir
 scene = builtin_scene_dir()
-assert scene is not None, "sim/so101-tabletop-mujoco not found next to the repo"
+assert scene is not None, "leforge/sim/so101-tabletop-mujoco not found next to the repo"
 print(scene)
 '@ | Set-Content -Path $SceneProbe -Encoding ASCII
         $sceneRun = Run-Python $VenvPy $SceneProbe
@@ -329,7 +329,7 @@ print(scene)
         if ($sceneRun.Code -eq 0) {
             Write-Host "  [OK] 内置仿真场景（$($sceneRun.Text | Select-Object -Last 1)）"
         } else {
-            Warn "  [X] 内置仿真场景（sim/so101-tabletop-mujoco 缺失）"
+            Warn "  [X] 内置仿真场景（leforge/sim/so101-tabletop-mujoco 缺失）"
             $sceneRun.Text | Select-Object -Last 4 | ForEach-Object { Write-Host "        $_" }
             $AllOk = $false
         }

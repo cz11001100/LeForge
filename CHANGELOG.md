@@ -24,6 +24,8 @@
 - **单向数字孪生**。点击「数字孪生 → 开始同步」，三维模型跟随真机关节反馈。默认只读六个关节，不申请控制权。勾选夹爪监测后临时申请控制权，断开时释放。开度无效时隐藏夹指，避免把未知状态显示为闭合。
 - **MS6MT 离线仿真**。从机器人卡片点击 Simulation，可在 MuJoCo 中用键盘或滑块调整姿态、运行桌面抓取演示，无需连接控制柜。详见[仿真操作说明](leforge/sim/ms6mt-tabletop-mujoco/README.md)。
 - **遥操作与示教**。新增关节点动接口和反馈采样、保存功能。真机动作默认锁定，点动、夹爪开度和动态跟随仍待实机验证。合并时通过 42 项 MS6MT 离线测试和 51 项原项目回归测试。详见[适配进度与验证范围](docs/ms6mt.md)。
+- **机械臂型号注册表与导入接口**：`GET /robot-models`、`POST /robot-models/import`（manifest + 可选 URDF/网格）、`DELETE /robot-models/{id}`；内置 so101 / ms6mt，自定义型号存 `~/.cache/huggingface/lerobot/robot_models/<id>/`，支持关节电机表 `motors`、`calibration_targets` 与 3D 资产
+- **标定页机械臂型号选择**：标定页新增「机械臂型号」下拉 + 「新建型号…」导入弹窗；机器人记录 `model` 可切换并按注册表校验，`RobotSelector` 新建机型列表同样改读 `/robot-models`
 
 ### 变更
 
@@ -31,6 +33,8 @@
 - **SO-101 网格去重**：`frontend/dist` 不再重复入库 `public/so-101-urdf` 的 57MB STL 副本，服务器以 `/so-101-urdf` 路由直接指向 `frontend/public`（前端 URL 不变）
 - **ms6mt_leader 拆仓**：双臂主臂的 CAD/BOM/URDF 硬件资料迁至 `cz11001100/ms6mt-leader`（私有），与 LeForge 产品树隔离，为后续多机型导入铺路；`MS6MT.md` 移入 `docs/ms6mt.md`
 - **docs 整理**：`工作计划书及应用场景猜想.docx` 转为 `docs/work-plan.md`（Word 不可 diff，中文名在 Windows 检出易出问题）
+- **SIM 板型号统一到 `/robot-models`**：`SimRobotTile` 型号选项改读接口（`so101` / `ms6mt` + 导入型号），旧 localStorage 的 `SO-ARM101` / `MS6MT_TH6` 自动迁移
+- **升级脚本回显当前版本**：`install.sh` 的 pull 成功/失败都打印当前 commit 短哈希与标题，非 main 分支给出提示；`upgrade.ps1` pull 后回显当前版本；`install.ps1` 内置场景检查文案同步为 `leforge/sim/`
 
 ### 移除
 

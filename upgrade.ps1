@@ -93,6 +93,8 @@ $code = Invoke-GitPull $RepoPath
 if ($code -ne 0) {
     Fail "git pull 失败（退出码 $code）。本地若有未提交改动，先提交或撤销；网络问题请重试。"
 }
+$headOut = & git -C $RepoPath log -1 --format="%h %s" 2>$null
+if ($headOut) { Say "当前版本：$headOut" }
 
 Say "重装依赖与前端产物 ..."
 $ChildArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $Installer, "-Upgrade")

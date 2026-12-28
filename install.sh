@@ -230,7 +230,7 @@ command -v conda &>/dev/null && { eval "$(conda shell.bash hook 2>/dev/null)" 2>
 is_repo() { [[ -d "$1/leforge" && -d "$1/lerobot" ]]; }
 
 pull_repo() {   # pull_repo <目录>：ff-only 拉最新；直连不通换 gh-proxy，都失败沿用当前版本
-    local dir="$1" branch
+    local dir="$1" branch head
     if [[ ! -d "$dir/.git" ]]; then
         note "  $dir 不是 git 克隆，跳过更新（直接用当前代码）"
         return 0
@@ -238,14 +238,19 @@ pull_repo() {   # pull_repo <目录>：ff-only 拉最新；直连不通换 gh-pr
     branch=$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
     # 用显式 URL 拉取，不改用户的 origin 配置；--ff-only 保证工作区脏时干净地拒绝而非乱合并
     if git -C "$dir" pull --ff-only -q origin "$branch" 2>/dev/null; then
-        info "已更新到最新版本: $dir"
+        head=$(git -C "$dir" log -1 --format='%h %s' 2>/dev/null)
+        info "已更新到最新版本: $dir（$head）"
+        [[ "$branch" == "main" ]] || warn "  当前在分支 $branch（不是 main）—— 升级只拉这条分支；要跟主线请先 git checkout main"
         return 0
     fi
     note "  直连 GitHub 拉取失败，改用镜像加速重试"
     if git -C "$dir" pull --ff-only -q "$GH_PROXY/https://github.com/cz11001100/LeForge.git" "$branch" 2>/dev/null; then
-        info "已更新到最新版本（镜像加速）: $dir"
+        head=$(git -C "$dir" log -1 --format='%h %s' 2>/dev/null)
+        info "已更新到最新版本（镜像加速）: $dir（$head）"
+        [[ "$branch" == "main" ]] || warn "  当前在分支 $branch（不是 main）—— 升级只拉这条分支；要跟主线请先 git checkout main"
     else
-        warn "pull 失败，沿用当前版本（不影响启动）"
+        head=$(git -C "$dir" log -1 --format='%h %s' 2>/dev/null)
+        warn "pull 失败，沿用当前版本（$head）—— 代码没有更新到最新"
     fi
 }
 
