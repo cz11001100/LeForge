@@ -5,6 +5,7 @@ import { useToast } from "@/hooks/use-toast";
 import type { CameraConfig } from "@/components/recording/CameraConfiguration";
 
 export interface RobotRecord {
+  model?: string;
   name: string;
   leader_port: string;
   follower_port: string;
@@ -95,7 +96,7 @@ export const useRobots = () => {
   }, []);
 
   const createRobot = useCallback(
-    async (rawName: string): Promise<boolean> => {
+    async (rawName: string, model = "so101"): Promise<boolean> => {
       const name = rawName.trim();
       if (!name) {
         toast({ title: "Missing name", description: "Robot name cannot be empty.", variant: "destructive" });
@@ -109,7 +110,7 @@ export const useRobots = () => {
         const res = await fetchWithHeaders(`${baseUrl}/robots/${encodeURIComponent(name)}?create=true`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: "{}",
+          body: JSON.stringify({model}),
         });
         if (res.status === 409) {
           toast({

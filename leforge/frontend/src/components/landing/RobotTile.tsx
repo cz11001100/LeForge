@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import React, { useState } from "react";
 import { Bot, Scale, Settings, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -23,7 +24,7 @@ interface RobotTileProps {
   availableNames: string[];
   isLoading: boolean;
   onSelect: (name: string) => void;
-  onCreateNew: (name: string) => Promise<boolean>;
+  onCreateNew: (name: string, model?: string) => Promise<boolean>;
   onConfigure: (name: string) => void;
   onTeleop: (robot: RobotRecord) => void;
   onGravityComp: () => void;
@@ -102,8 +103,8 @@ const RobotTile: React.FC<RobotTileProps> = ({
         </div>
       </div>
 
-      <div className="flex items-stretch gap-2">
-        <div className="min-w-0 flex-1">
+      <div className="flex items-stretch gap-2 flex-wrap">
+        <div className={robot?.model==="ms6mt" ? "w-full" : "min-w-0 flex-1"}>
           <RobotSelector
             selectedName={selectedName}
             availableNames={availableNames}
@@ -113,7 +114,9 @@ const RobotTile: React.FC<RobotTileProps> = ({
           />
         </div>
 
-        {robot && (
+        {robot?.model === "ms6mt" ? (
+          <Button className="shrink-0 bg-yellow-500 text-slate-900 hover:bg-yellow-600" onClick={() => onTeleop(robot)}>Teleoperation</Button>
+        ) : robot && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -133,7 +136,10 @@ const RobotTile: React.FC<RobotTileProps> = ({
             )}
           </Tooltip>
         )}
+        {robot?.model === "ms6mt" && <Button asChild variant="outline"><Link to="/teleoperation?simulation=ms6mt">Simulation</Link></Button>}
       </div>
+
+      {robot?.model === "ms6mt" && <div className="flex gap-2 flex-wrap"><Button variant="outline" onClick={()=>onConfigure(robot.name)}>标定与连接 MS6MT</Button><Button asChild className="flex-1 bg-blue-600 text-white"><Link to={"/teleoperation?twin="+encodeURIComponent(robot.name)}>数字孪生</Link></Button></div>}
 
       {robot && (
         <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>

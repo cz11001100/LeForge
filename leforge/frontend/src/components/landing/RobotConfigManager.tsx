@@ -13,7 +13,7 @@ interface RobotConfigManagerProps {
   availableNames: string[];
   isLoading: boolean;
   selectRobot: (name: string) => void;
-  createRobot: (name: string) => Promise<boolean>;
+  createRobot: (name: string, model?: string) => Promise<boolean>;
   deleteRobot: (name: string) => Promise<boolean>;
   emaEnabled: boolean;
   emaAlpha: number;
@@ -41,6 +41,10 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
   };
 
   const handleTeleop = (robot: RobotRecord) => {
+    if (robot.model === "ms6mt") {
+      navigate("/teleoperation?ms6mt=" + encodeURIComponent(robot.name));
+      return;
+    }
     void startTeleoperation(
       deps,
       {

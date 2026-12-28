@@ -419,7 +419,7 @@ const InferenceModal: React.FC<Props> = ({
         // A stream source sends the size it was configured for; the policy's own
         // transform resizes it, so keep the saved probe values rather than
         // pretending it can serve the checkpoint's resolution.
-        const saved = robot.cameras.find(
+        const saved = robot?.cameras.find(
           (c) => c.name.toLowerCase() === name.toLowerCase(),
         );
         cameraDict[name] = {
@@ -432,7 +432,7 @@ const InferenceModal: React.FC<Props> = ({
       } else {
         // Exposure/gain are device-level; reuse what the robot record saved so
         // the policy sees the same image pipeline the dataset was recorded with.
-        const saved = robot.cameras.find(
+        const saved = robot?.cameras.find(
           (c) => c.name.toLowerCase() === name.toLowerCase(),
         );
         cameraDict[name] = {

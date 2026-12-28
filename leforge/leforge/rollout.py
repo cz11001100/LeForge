@@ -1291,6 +1291,8 @@ def handle_start_inference(request: InferenceRequest) -> dict[str, Any]:
     global _inference_start_cancel
 
     backend = normalize_robot_backend(request.backend)
+    if backend == "ms6mt":
+        return {"success": False, "status_code": 400, "message": "MS6MT 请使用 原生机器人配置页，禁止通过 SO-101 工作流发送动作。"}
     if backend == ROBOT_BACKEND_HARDWARE and (not request.follower_port or not request.follower_config):
         return {
             "success": False,

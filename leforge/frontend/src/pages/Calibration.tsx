@@ -65,6 +65,7 @@ interface CalibrationRequest {
 }
 
 interface RobotRecord {
+  model?: string;
   name: string;
   leader_port: string;
   follower_port: string;
@@ -74,11 +75,96 @@ interface RobotRecord {
   is_clean: boolean;
 }
 
+function MS6MTConnection({name}:{name:string}) {
+  const ref=useRef<WebSocket|null>(null);
+  const [status,setStatus]=useState("未连接");
+  const [error,setError]=useState("");
+  const [data,setData]=useState<{pose:[number,number,number,number,number,number,number|null],sampled:number,info:{jaw_warning?:string,power:number,home:number,moving:number,firmware:string}}|null>(null);
+  const {wsBaseUrl}=useApi();
+  const closing=useRef(false);
+  const releasing=status==="正在释放…";
+  useEffect(()=>{
+    const leave=()=>ref.current?.close();
+    window.addEventListener("pagehide",leave);
+    return ()=>{window.removeEventListener("pagehide",leave);leave();ref.current=null};
+  },[]);
+  const toggle=()=>{
+    const active=ref.current;
+    if(active){
+      closing.current=true;setStatus("正在释放…");setData(null);
+      if(active.readyState===WebSocket.OPEN)active.send("disconnect");
+      else active.close();
+      return;
+    }
+    closing.current=false;setError("");setStatus("连接中…");
+    const url=new URL(wsBaseUrl);
+    if(["127.0.0.1","localhost"].includes(location.hostname) && location.port==="8000")url.host=location.host;
+    const ws=new WebSocket(url.origin+"/ws/ms6mt/"+encodeURIComponent(name));
+    ref.current=ws;
+    let timer:number;
+    const finish=(message:string)=>{
+      window.clearTimeout(timer);
+      if(ref.current!==ws)return;
+      ref.current=null;ws.close();setData(null);setError(message);
+      setStatus(message?"已断开":"控制权已释放");
+    };
+    const watchdog=()=>{
+      window.clearTimeout(timer);
+      timer=window.setTimeout(()=>finish("反馈超时，请核对控制柜登录状态。"),10000);
+    };
+    watchdog();
+    ws.onopen=()=>{if(ref.current===ws)ws.send("monitor")};
+    ws.onmessage=e=>{
+      if(ref.current!==ws)return;
+      const msg=JSON.parse(e.data);
+      if(msg.error || msg.released){finish(msg.error||"");return}
+      if(msg.info?.mode!=="monitor" || !Array.isArray(msg.pose) || msg.pose.length!==7 ||
+          !msg.pose.slice(0,6).every(Number.isFinite) || !Number.isFinite(msg.sampled) ||
+          (msg.info.jaw_warning ? msg.pose[6]!==null : !Number.isFinite(msg.pose[6]))){
+        finish("未收到完整七轴反馈，请检查服务版本。");return;
+      }
+      if(ws.readyState!==WebSocket.OPEN)return;
+      if(closing.current)return;
+      setData(msg);setStatus(msg.info.jaw_warning?"臂体已连接 · J7 未就绪":"七轴已连接 · 只读");watchdog();
+      ws.send("next");
+    };
+    ws.onclose=()=>finish("连接中断，未收到释放确认，请核对控制柜。");
+  };
+  return <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+    <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
+      <CardHeader><CardTitle className="flex items-center gap-2 text-slate-800"><Settings className="w-5 h-5 text-blue-700"/>配置 Configuration</CardTitle></CardHeader>
+      <CardContent className="space-y-5 text-slate-800">
+        <div className="space-y-2"><Label>设备类型 Device Type</Label><Input readOnly value="QKM MS6MT · 六轴臂体 + PGIA-140-80 夹爪" /></div>
+        <div className="grid grid-cols-3 gap-3"><div className="col-span-2 space-y-2"><Label>控制柜 IP</Label><Input readOnly value="192.168.10.200"/></div>
+        <div className="space-y-2"><Label>TCP 端口</Label><Input readOnly value="2094"/></div></div>
+        <p className="text-sm text-slate-600">Pallas SDK · 机器人编号 1 · 以太网连接</p>
+        <Separator/>
+        <Button className="w-full rounded-full h-12 bg-blue-600 hover:bg-blue-700 text-white" disabled={releasing} onClick={toggle}>
+          {releasing?status:data?"断开连接":status==="连接中…"?"取消连接":"连接机械臂"}</Button>
+        <p className="text-sm text-slate-600">连接时临时获取控制权，断开时自动释放。仅读取反馈，不上电、不发送动作。电脑通过网线连接控制柜，控制柜通过 COM1 读取夹爪。</p>
+      </CardContent>
+    </Card>
+    <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
+      <CardHeader><CardTitle className="flex items-center gap-2 text-slate-800"><Activity className="w-5 h-5 text-blue-700"/>状态 Status</CardTitle></CardHeader>
+      <CardContent className="space-y-4 text-slate-800">
+        <div className="flex justify-between items-center rounded-lg bg-sky-100/60 p-3"><span>控制柜</span><Badge variant={error?"destructive":"secondary"} role="status">{status}</Badge></div>
+        {error&&<Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
+        <div className="grid grid-cols-2 gap-3">{Array.from({length:6},(_,i)=><div key={i} className="flex justify-between rounded-md border border-sky-300 p-3"><span>J{i+1}</span><strong className="font-mono">{data?.pose[i]!=null?data.pose[i]!.toFixed(3)+"°":"—"}</strong></div>)}</div>
+        <div className="flex justify-between items-center rounded-md border border-sky-300 p-3"><span>J7 夹爪开度（mm）</span><strong className="font-mono">{data?.pose[6]!=null?data.pose[6].toFixed(1)+" mm":"—"}</strong></div>
+        {data?.info.jaw_warning&&<Alert className="border-amber-500"><AlertDescription>
+          {data.info.jaw_warning} 当前只显示 J1–J6。页面不会自动初始化夹爪，未就绪时无法录制七轴数据。
+        </AlertDescription></Alert>}
+        {data&&<p className="text-sm">上电 {data.info.power===1?"是":"否"}　回零 {data.info.home===1?"是":"否"}　运动 {["停止","准备","运动中"][data.info.moving]??"未知"}<br/>采样时间 {new Date(data.sampled*1000).toLocaleTimeString("zh-CN",{hour12:false})}</p>}
+      </CardContent>
+    </Card>
+  </div>
+}
+
 const Calibration = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const robotName =
-    (location.state as { robot_name?: string } | null)?.robot_name ?? null;
+    (location.state as { robot_name?: string } | null)?.robot_name ?? new URLSearchParams(location.search).get("robot") ?? localStorage.getItem("leforge.selectedRobot");
   const { toast } = useToast();
   const { baseUrl, fetchWithHeaders } = useApi();
 
@@ -580,6 +666,8 @@ const Calibration = () => {
           </Alert>
         )}
 
+        {robotName && robot?.name !== robotName ? <p className="text-slate-700">正在读取机器人配置…</p> :
+        robot?.model === "ms6mt" ? <MS6MTConnection key={robot.name} name={robot.name} /> :
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
             <CardHeader>
@@ -956,7 +1044,7 @@ const Calibration = () => {
               </div>
             </CardContent>
           </Card>
-        </div>
+        </div>}
 
         {robotName && (
           <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm mt-6">

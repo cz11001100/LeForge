@@ -1,3 +1,4 @@
+import {RobotFlow} from "@/components/MS6MTFlow";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useToast } from "@/hooks/use-toast";
@@ -965,4 +966,6 @@ const Training: React.FC = () => {
   return jobId ? <MonitoringMode jobId={jobId} /> : <ConfigurationMode />;
 };
 
-export default Training;
+export default function TrainingRoute() {
+  return <RobotFlow mode="training"><Training/></RobotFlow>;
+}

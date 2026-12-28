@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Crosshair, RotateCcw } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import MS6MTJog from "@/components/control/MS6MTJog";
 import { Button } from "@/components/ui/button";
 import VisualizerPanel from "@/components/control/VisualizerPanel";
 import TeleopCameraPanel from "@/components/control/TeleopCameraPanel";
@@ -544,4 +545,17 @@ const TeleoperationPage = ({ mode: board = "real" }: { mode?: "real" | "sim" }) 
   );
 };
 
-export default TeleoperationPage;
+const Twin = React.lazy(()=>import("@/components/control/MS6MTTwin"));
+const Simulation = React.lazy(()=>import("@/components/control/MS6MTSimulation"));
+
+export default function TeleoperationRoute({ mode }: { mode: "real" | "sim" }) {
+  const [params] = useSearchParams();
+  if (mode === "sim") return <TeleoperationPage mode="sim" />;
+  const twin = params.get("twin");
+  if(twin) return <React.Suspense fallback={<div>加载数字孪生…</div>}><Twin key={twin} name={twin}/></React.Suspense>;
+  if (params.get("simulation") === "ms6mt") {
+    return <React.Suspense fallback={<div>正在加载 MuJoCo 仿真…</div>}><Simulation /></React.Suspense>;
+  }
+  const name = params.get("ms6mt");
+  return name ? <MS6MTJog name={name} /> : <TeleoperationPage mode={mode} />;
+}

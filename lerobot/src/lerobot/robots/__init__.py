@@ -16,6 +16,7 @@
 
 from .config import RobotConfig
 from .robot import Robot
+from .ms6mt import MS6MTConfig
 from .utils import make_robot_from_config
 
-__all__ = ["Robot", "RobotConfig", "make_robot_from_config"]
+__all__ = ["MS6MTConfig", "Robot", "RobotConfig", "make_robot_from_config"]

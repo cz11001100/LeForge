@@ -249,8 +249,15 @@ _flavors_cache: dict = {"data": None, "fetched_at": 0.0}
 _FLAVOR_CACHE_TTL_SECONDS = 300.0
 
 
+from .ms6mt_panel import router as ms6mt_router
+
+from . import ms6mt_data, ms6mt_jog  # register local MS6MT routes
+
 app = FastAPI()
 app.include_router(dataset_quality_router)
+from .ms6mt_sim_api import router as ms6mt_sim_router
+app.include_router(ms6mt_sim_router)
+app.include_router(ms6mt_router)
 
 # In dev mode the React app runs on :8080 while the API runs on :8000; in
 # prod they share an origin and CORS is unnecessary. allow_credentials with

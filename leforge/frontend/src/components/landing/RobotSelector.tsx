@@ -20,7 +20,7 @@ interface RobotSelectorProps {
   selectedName: string | null;
   availableNames: string[];
   onSelect: (name: string) => void;
-  onCreateNew: (name: string) => Promise<boolean>;
+  onCreateNew: (name: string, model?: string) => Promise<boolean>;
   isLoading: boolean;
 }
 
@@ -34,6 +34,7 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
 
+  const [model,setModel] = useState("so101");
   const trimmed = query.trim();
   const matchesExisting = availableNames.some(
     (n) => n.toLowerCase() === trimmed.toLowerCase()
@@ -48,6 +49,7 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
       : `新建 "${trimmed}"`;
 
   const reset = () => {
+    setModel("so101");
     setQuery("");
     setOpen(false);
   };
@@ -59,7 +61,7 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
 
   const handleCreate = async () => {
     if (!canCreate) return;
-    const ok = await onCreateNew(trimmed);
+    const ok = await onCreateNew(trimmed, model);
     if (ok) reset();
   };
 
@@ -83,7 +85,7 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
       </PopoverTrigger>
       <PopoverContent
         className="p-0 bg-sky-50 border-sky-300 text-slate-900"
-        style={{ width: "var(--radix-popover-trigger-width)" }}
+        style={{ width: "min(92vw,max(300px,var(--radix-popover-trigger-width)))" }}
         align="start"
       >
         <Command className="bg-sky-50">
@@ -93,7 +95,7 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
             onValueChange={setQuery}
             onKeyDown={(e) => {
               if (e.key === "Enter" && canCreate) {
-                e.preventDefault();
+                e.preventDefault(); e.stopPropagation();
                 handleCreate();
               }
             }}
@@ -126,6 +128,14 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
               </CommandGroup>
             )}
           </CommandList>
+          <label className="flex items-center gap-2 px-3 py-2 text-sm text-slate-800 border-t border-sky-200">
+            新建机型
+            <select aria-label="新建机型" className="rounded-md border border-sky-300 bg-sky-50 p-2 flex-1" value={model}
+              onKeyDown={e=>e.stopPropagation()} onChange={e=>setModel(e.target.value)}>
+              <option value="so101">SO-100 / SO-101 · 串口</option>
+              <option value="ms6mt">QKM MS6MT · 以太网</option>
+            </select>
+          </label>
           <button
             type="button"
             onClick={handleCreate}

@@ -1,4 +1,5 @@
 import BuiltinSimTaskSelect from "@/components/BuiltinSimTaskSelect";
+import {RobotFlow} from "@/components/MS6MTFlow";
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -932,4 +933,6 @@ const Inference: React.FC = () => {
   );
 };
 
-export default Inference;
+export default function InferenceRoute() {
+  return <RobotFlow mode="inference"><Inference/></RobotFlow>;
+}

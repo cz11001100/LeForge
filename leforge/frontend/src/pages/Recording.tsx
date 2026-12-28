@@ -1,3 +1,4 @@
+import {RobotFlow} from "@/components/MS6MTFlow";
 import React, { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -766,4 +767,6 @@ const CameraFeed: React.FC<CameraFeedProps> = ({
   );
 };
 
-export default Recording;
+export default function RecordingRoute() {
+  return <RobotFlow mode="recording"><Recording/></RobotFlow>;
+}
