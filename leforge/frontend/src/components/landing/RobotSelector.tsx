@@ -78,14 +78,14 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
           role="combobox"
           aria-expanded={open}
           disabled={isLoading}
-          className="w-full justify-between bg-sky-50 border-sky-300 text-slate-900 hover:bg-sky-200 hover:text-slate-900 font-normal"
+          className="w-full justify-between min-[1800px]:px-2 min-[1800px]:gap-1 bg-sky-50 border-sky-300 text-slate-900 hover:bg-sky-200 hover:text-slate-900 font-normal"
         >
           <span className={cn("truncate", selectedName ? "" : "text-slate-600")}>
             {isLoading
               ? "加载中…"
               : selectedName ?? "选择机器人 Select robot"}
           </span>
-          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          <ChevronsUpDown className="ml-2 min-[1800px]:ml-0 h-4 w-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
       <PopoverContent

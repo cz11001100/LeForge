@@ -1,3 +1,4 @@
+import MS6MTPicker from "@/components/landing/MS6MTPicker";
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { ChevronsUpDown, RotateCw, Rocket, Database, Brain, Loader2, FlaskConical } from "lucide-react";
@@ -148,6 +149,8 @@ const Landing = () => {
   const landingMounted = useRef(true);
 
   const navigate = useNavigate();
+  const ms6mt = worldMode === "real" && selectedRecord?.model === "ms6mt"
+    ? selectedRecord.name : null;
   const { toast } = useToast();
 
   const handleSimTeleop = useCallback(
@@ -170,6 +173,7 @@ const Landing = () => {
   useEffect(() => {
     const navState = location.state as { resumeDataset?: string; resumeTask?: string } | null;
     const resumeDatasetFromNav = navState?.resumeDataset;
+    if (isLoadingRobots || ms6mt) return;
     if (resumeDatasetFromNav && !resumeHandledRef.current && !datasetsLoading) {
       resumeHandledRef.current = true;
       setResumeRepoId(resumeDatasetFromNav);
@@ -188,7 +192,7 @@ const Landing = () => {
       setShowRecordingModal(true);
       window.history.replaceState({}, "");
     }
-  }, [location.state, datasetsLoading]);
+  }, [location.state, datasetsLoading, isLoadingRobots, ms6mt]);
 
   useEffect(() => {
     landingMounted.current = true;
@@ -208,7 +212,8 @@ const Landing = () => {
     setShowRecordingModal(open);
   };
 
-  const handleTrainingClick = () => navigate("/training");
+  const handleTrainingClick = () =>
+    navigate(ms6mt ? "/training?ms6mt=" + encodeURIComponent(ms6mt) : "/training");
 
   const handleSSHTrainingClick = () =>
     navigate("/training", { state: { sshRunner: true } });
@@ -325,6 +330,7 @@ const Landing = () => {
   };
 
   const handleStartRecording = async () => {
+    if (ms6mt || isLoadingRobots) return;
     const robot = selectedRecord;
     const backend = effectiveRecordingBackend;
     const teleopMode = getRecordingMode(backend);
@@ -463,23 +469,6 @@ const Landing = () => {
               emaAlpha={emaAlpha}
             />
           )}
-          {worldMode !== "sim" && selectedRecord?.model === "ms6mt" ? <>
-            {([
-              ["数据集 Dataset", "录制与回放", "recording"],
-              ["模型 Model", "离线训练", "training"],
-              ["评估 Evaluation", "离线推理", "inference"],
-            ] as const).map(([title, label, route]) => (
-              <div className="forge-tile flex flex-col gap-2" key={route}>
-                <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center">{title}</h3>
-                <Button onClick={()=>navigate("/"+route+"?ms6mt="+encodeURIComponent(selectedRecord.name))}
-                  className="w-full bg-blue-600 hover:bg-blue-700 text-white">{label}</Button>
-              </div>
-            ))}
-            <div className="forge-tile flex flex-col justify-center gap-2 md:col-span-2">
-              <strong>MS6MT · 单臂七轴</strong>
-              <p className="text-sm">PICO 暂未接入。录制只读反馈，离线验证不会驱动真机。</p>
-            </div>
-          </> : <>
           <div className="forge-tile flex flex-col gap-2">
             <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center gap-2 min-[1800px]:text-[15px]">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-purple-100">
@@ -487,6 +476,9 @@ const Landing = () => {
               </span>
               数据集 Dataset
             </h3>
+            {ms6mt ? (
+              <MS6MTPicker robot={ms6mt} kind="dataset" />
+            ) : (
             <DatasetPicker
               datasets={boardDatasets}
               loading={datasetsLoading}
@@ -515,6 +507,7 @@ const Landing = () => {
                 <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
               </Button>
             </DatasetPicker>
+            )}
           </div>
           <div className="forge-tile flex flex-col gap-2">
             <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center gap-2 min-[1800px]:text-[15px]">
@@ -523,6 +516,9 @@ const Landing = () => {
               </span>
               续录 Resume
             </h3>
+            {ms6mt ? (
+              <MS6MTPicker robot={ms6mt} kind="resume" />
+            ) : (
             <ResumeDatasetPicker
               datasets={boardDatasets}
               getRepoId={(d) => d.repo_id}
@@ -549,6 +545,7 @@ const Landing = () => {
                 <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
               </Button>
             </ResumeDatasetPicker>
+            )}
           </div>
           <div className="forge-tile flex flex-col gap-2">
             <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center gap-2 min-[1800px]:text-[15px]">
@@ -571,6 +568,9 @@ const Landing = () => {
               </span>
               部署 Deploy
             </h3>
+            {ms6mt ? (
+              <MS6MTPicker robot={ms6mt} kind="deploy" />
+            ) : (
             <Popover
               open={deployPopoverOpen}
               onOpenChange={(open) => {
@@ -624,6 +624,7 @@ const Landing = () => {
                 </Command>
               </PopoverContent>
             </Popover>
+            )}
           </div>
           <div className="forge-tile flex flex-col gap-2">
             <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center gap-2 min-[1800px]:text-[15px]">
@@ -632,6 +633,9 @@ const Landing = () => {
               </span>
               评估 Evaluation
             </h3>
+            {ms6mt ? (
+              <MS6MTPicker robot={ms6mt} kind="evaluation" />
+            ) : (
             <Popover
               open={evalPopoverOpen}
               onOpenChange={(open) => {
@@ -679,8 +683,8 @@ const Landing = () => {
                 </Command>
               </PopoverContent>
             </Popover>
+            )}
           </div>
-          </>}
         </div>
       </div>
 
@@ -691,7 +695,7 @@ const Landing = () => {
       <Footer />
 
       <EvaluationModal
-        open={evalModalOpen}
+        open={!ms6mt && evalModalOpen}
         onOpenChange={setEvalModalOpen}
         job={evalJob}
         group={evalGroup ? evalGroup.members : undefined}
@@ -704,7 +708,7 @@ const Landing = () => {
       />
 
       <RecordingModal
-        open={showRecordingModal}
+        open={!ms6mt && showRecordingModal}
         onOpenChange={handleRecordingModalClose}
         robot={selectedRecord}
         datasetName={datasetName}
@@ -735,7 +739,7 @@ const Landing = () => {
 
       {deployJob ? (
         <InferenceModal
-          open={deployModalOpen}
+          open={!ms6mt && deployModalOpen}
           onOpenChange={setDeployModalOpen}
           robot={selectedRecord}
           jobId={deployJob.id}

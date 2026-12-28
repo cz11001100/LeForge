@@ -6,7 +6,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { useRobots } from "@/hooks/useRobots";
 
 type Mode = "recording" | "training" | "inference";
-type Meta = {
+export type Meta = {
   name: string;
   frames: number;
   seconds: number;
@@ -41,6 +41,9 @@ async function api(op: string, args: Record<string, unknown> = {}) {
   if (!r.ok) throw Error(data.detail || "请求失败");
   return data;
 }
+export async function listMS6MTRecords(): Promise<Meta[]> {
+  return (await api("list")).items;
+}
 function download(rows: (string | number)[][], name: string) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(
@@ -71,7 +74,7 @@ function Seven({ mode, robot }: { mode: Mode; robot: string }) {
   const [rows, setRows] = useState<Frame[]>([]);
   const [index, setIndex] = useState(0);
   const [playing, play] = useState(false);
-  const [task, setTask] = useState("单臂示教");
+  const [task, setTask] = useState(params.get("task") || "单臂示教");
   const [camera, setCamera] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -100,7 +103,7 @@ function Seven({ mode, robot }: { mode: Mode; robot: string }) {
     setHeader(data.header);
     setTargets(data.targets);
     if (prefer) setName(prefer);
-    else if (!name && data.items.length) setName(data.items[0].name);
+    else if (!params.has("new") && !name && data.items.length) setName(data.items[0].name);
   }
   useEffect(() => {
     refresh().catch((e) => setError(e.message));
@@ -252,6 +255,9 @@ function Seven({ mode, robot }: { mode: Mode; robot: string }) {
           仅录制需要临时登录控制柜。回放、训练和推理均离线运行，不发送动作。PICO
           接口待接入。
         </p>
+        {recording && params.has("resume") && (
+          <p className="text-sm">续录沿用所选任务，保存为独立片段，不改写原记录。</p>
+        )}
         {error && (
           <p
             role="alert"

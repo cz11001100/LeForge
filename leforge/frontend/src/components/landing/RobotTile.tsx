@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import React, { useState } from "react";
-import { Bot, Scale, Settings, Trash2 } from "lucide-react";
+import { Bot, Box, Boxes, Scale, Settings, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -44,7 +44,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
   onDelete,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const teleopDisabled = !robot || !robot.is_clean;
+  const teleopDisabled = !robot || (robot.model !== "ms6mt" && !robot.is_clean);
 
   return (
     <div className="forge-tile flex flex-col gap-2 relative">
@@ -54,6 +54,26 @@ const RobotTile: React.FC<RobotTileProps> = ({
         </span>
         <h3 className="font-semibold text-lg tracking-tight text-left whitespace-nowrap min-[1800px]:text-[15px]">机器人 Robot</h3>
         <div className="ml-auto flex items-center gap-1 min-w-0">
+          {robot?.model === "ms6mt" ? (
+            <>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button asChild variant="ghost" size="icon" className="h-7 w-7 text-slate-700 hover:text-slate-900">
+                    <Link to="/teleoperation?simulation=ms6mt" aria-label="Simulation"><Box className="h-4 w-4" /></Link>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>离线仿真 Simulation</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button asChild variant="ghost" size="icon" className="h-7 w-7 text-slate-700 hover:text-slate-900">
+                    <Link to={"/teleoperation?twin=" + encodeURIComponent(robot.name)} aria-label="数字孪生"><Boxes className="h-4 w-4" /></Link>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent>数字孪生 · 单向同步</TooltipContent>
+              </Tooltip>
+            </>
+          ) : (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -68,6 +88,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
             </TooltipTrigger>
             <TooltipContent>重力补偿 Gravity comp</TooltipContent>
           </Tooltip>
+          )}
           {robot && (
             <div className="flex items-center gap-1 shrink-0">
               <Tooltip>
@@ -77,12 +98,12 @@ const RobotTile: React.FC<RobotTileProps> = ({
                     variant="ghost"
                     className="h-7 w-7 text-slate-700 hover:text-slate-900"
                     onClick={() => onConfigure(robot.name)}
-                    aria-label="Configure"
+                    aria-label={robot.model === "ms6mt" ? "标定与连接 MS6MT" : "Configure"}
                   >
                     <Settings className="w-4 h-4" />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>Configure (calibrate)</TooltipContent>
+                <TooltipContent>{robot.model === "ms6mt" ? "标定与连接 MS6MT" : "Configure (calibrate)"}</TooltipContent>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -104,7 +125,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
       </div>
 
       <div className="flex items-stretch gap-2 flex-wrap">
-        <div className={robot?.model==="ms6mt" ? "w-full" : "min-w-0 flex-1"}>
+        <div className="min-w-0 flex-1">
           <RobotSelector
             selectedName={selectedName}
             availableNames={availableNames}
@@ -114,15 +135,13 @@ const RobotTile: React.FC<RobotTileProps> = ({
           />
         </div>
 
-        {robot?.model === "ms6mt" ? (
-          <Button className="shrink-0 bg-yellow-500 text-slate-900 hover:bg-yellow-600" onClick={() => onTeleop(robot)}>Teleoperation</Button>
-        ) : robot && (
+        {robot && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 onClick={() => onTeleop(robot)}
                 disabled={teleopDisabled}
-                className={`shrink-0 ${
+                className={`shrink-0 min-[1800px]:px-2 ${
                   teleopDisabled
                     ? "bg-red-100 hover:bg-red-100 text-red-700 cursor-not-allowed"
                     : "bg-yellow-500 hover:bg-yellow-600 text-[#1b1405]"
@@ -136,10 +155,8 @@ const RobotTile: React.FC<RobotTileProps> = ({
             )}
           </Tooltip>
         )}
-        {robot?.model === "ms6mt" && <Button asChild variant="outline"><Link to="/teleoperation?simulation=ms6mt">Simulation</Link></Button>}
       </div>
 
-      {robot?.model === "ms6mt" && <div className="flex gap-2 flex-wrap"><Button variant="outline" onClick={()=>onConfigure(robot.name)}>标定与连接 MS6MT</Button><Button asChild className="flex-1 bg-blue-600 text-white"><Link to={"/teleoperation?twin="+encodeURIComponent(robot.name)}>数字孪生</Link></Button></div>}
 
       {robot && (
         <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
