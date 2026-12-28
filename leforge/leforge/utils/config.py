@@ -46,6 +46,7 @@ FOLLOWER_CONFIG_FILE = os.path.join(CONFIG_STORAGE_PATH, "follower_config.txt")
 
 # Robot config records (per-robot JSON metadata)
 ROBOTS_PATH = os.path.expanduser("~/.cache/huggingface/lerobot/robots")
+ROBOT_MODELS_PATH = os.path.expanduser("~/.cache/huggingface/lerobot/robot_models")
 
 # Tag stamped on every dataset pushed to the Hub from LeForge, so we can later
 # query the Hub for LeForge-produced datasets and compute usage metrics.
@@ -485,8 +486,13 @@ def save_robot_record(name: str, data: dict, allow_create: bool = True) -> bool:
         return False
 
     record = existing if existing is not None else _empty_record(name)
-    if existing is None and data.get("model") == "ms6mt":
-        record["model"] = "ms6mt"
+    model = data.get("model")
+    if isinstance(model, str) and model.strip():
+        model_id = model.strip()
+        from ..robot_models import is_known_model
+
+        if is_known_model(model_id):
+            record["model"] = model_id
     for field in _ROBOT_STRING_FIELDS:
         if field in data and isinstance(data[field], str):
             record[field] = data[field]
@@ -519,7 +525,11 @@ def is_robot_record_clean(record: dict) -> bool:
     referenced calibration files exist on disk. Cameras are optional and don't
     affect cleanliness.
     """
-    if not record or record.get("model") == "ms6mt":
+    if not record:
+        return False
+    from ..robot_models import model_kind
+
+    if model_kind(record.get("model")) != "serial":
         return False
     for field in _ROBOT_STRING_FIELDS:
         value = record.get(field, "")

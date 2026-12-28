@@ -29,10 +29,15 @@ const RANGE_TOLERANCE = 0.98;
 export function isMotorRangeComplete(
   deviceType: string | null | undefined,
   motor: string,
-  rangeAchieved: number
+  rangeAchieved: number,
+  targets?: Record<string, number>
 ): boolean {
   if (!deviceType) return false;
-  const target = TARGETS_BY_DEVICE_TYPE[deviceType]?.[motor];
+  const table =
+    targets && Object.keys(targets).length > 0
+      ? targets
+      : TARGETS_BY_DEVICE_TYPE[deviceType];
+  const target = table?.[motor];
   if (!target) return false;
   return rangeAchieved >= target * RANGE_TOLERANCE;
 }

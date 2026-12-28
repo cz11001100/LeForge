@@ -29,12 +29,21 @@ import {
   Circle,
   Camera,
   ShieldQuestion,
+  Plus,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import Logo from "@/components/Logo";
 import PortDetectionButton from "@/components/ui/PortDetectionButton";
 import PortDetectionModal from "@/components/ui/PortDetectionModal";
 import { useApi } from "@/contexts/ApiContext";
+import {
+  DEFAULT_ROBOT_MODEL,
+  modelOptionLabel,
+  useRobotModels,
+  type RobotModel,
+  type RobotModelKind,
+} from "@/lib/robotModels";
+import RobotModelImportDialog from "@/components/RobotModelImportDialog";
 import { isMotorRangeComplete } from "@/lib/calibrationTargets";
 import CameraConfiguration, {
   CameraConfig,
@@ -167,6 +176,7 @@ const Calibration = () => {
     (location.state as { robot_name?: string } | null)?.robot_name ?? new URLSearchParams(location.search).get("robot") ?? localStorage.getItem("leforge.selectedRobot");
   const { toast } = useToast();
   const { baseUrl, fetchWithHeaders } = useApi();
+  const { models: robotModels, refresh: refreshRobotModels } = useRobotModels();
 
   const consoleRef = useRef<HTMLDivElement>(null);
 
@@ -179,6 +189,7 @@ const Calibration = () => {
     message: string;
   } | null>(null);
   const [robot, setRobot] = useState<RobotRecord | null>(null);
+  const [modelImportOpen, setModelImportOpen] = useState(false);
   const [cameras, setCameras] = useState<CameraConfig[]>([]);
   // Off by default so merely opening the calibration page never grabs a camera.
   // The user explicitly starts a scan, which is when cameras are turned on,
@@ -202,6 +213,41 @@ const Calibration = () => {
       return null;
     }
   }, [robotName, baseUrl, fetchWithHeaders]);
+
+  const currentModelId = robot?.model || DEFAULT_ROBOT_MODEL;
+  const currentModel = robotModels.find((m) => m.id === currentModelId);
+  const currentKind: RobotModelKind =
+    currentModel?.kind ?? (currentModelId === "ms6mt" ? "ethernet" : "serial");
+  const modelOptions: RobotModel[] = robotModels.some((m) => m.id === currentModelId)
+    ? robotModels
+    : [...robotModels, { id: currentModelId, name: currentModelId, kind: currentKind }];
+
+  const handleModelChange = async (nextModel: string) => {
+    if (!robotName || !nextModel || nextModel === currentModelId) return;
+    try {
+      const res = await fetchWithHeaders(
+        `${baseUrl}/robots/${encodeURIComponent(robotName)}`,
+        { method: "POST", body: JSON.stringify({ model: nextModel }) }
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast({
+          title: "切换型号失败",
+          description: data.message || `HTTP ${res.status}`,
+          variant: "destructive",
+        });
+        return;
+      }
+      await fetchRobot();
+      toast({ title: "已切换机械臂型号", description: nextModel });
+    } catch (e) {
+      toast({
+        title: "切换型号失败",
+        description: e instanceof Error ? e.message : String(e),
+        variant: "destructive",
+      });
+    }
+  };
 
   // Initial fetch + form prefill on arrival.
   useEffect(() => {
@@ -666,8 +712,51 @@ const Calibration = () => {
           </Alert>
         )}
 
+        {robotName && robot && (
+          <div className="mb-6 flex flex-wrap items-end gap-3">
+            <div className="space-y-2">
+              <Label className="text-sm font-medium text-slate-700">
+                机械臂型号 Robot Model
+              </Label>
+              <Select value={currentModelId} onValueChange={handleModelChange}>
+                <SelectTrigger className="w-72 bg-sky-200 border-sky-300 text-slate-900 rounded-md">
+                  <SelectValue placeholder="选择机械臂型号" />
+                </SelectTrigger>
+                <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
+                  {modelOptions.map((m) => (
+                    <SelectItem key={m.id} value={m.id} className="hover:bg-sky-200">
+                      {modelOptionLabel(m)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <Button
+              variant="outline"
+              onClick={() => setModelImportOpen(true)}
+              className="border-sky-300 text-slate-700 hover:bg-sky-200 hover:text-slate-900"
+            >
+              <Plus className="w-4 h-4 mr-1" />
+              新建型号…
+            </Button>
+          </div>
+        )}
+
         {robotName && robot?.name !== robotName ? <p className="text-slate-700">正在读取机器人配置…</p> :
         robot?.model === "ms6mt" ? <MS6MTConnection key={robot.name} name={robot.name} /> :
+        currentKind === "ethernet" ? (
+          <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-slate-800">
+                <Settings className="w-5 h-5 text-blue-700" />
+                {currentModel?.name || currentModelId}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm text-slate-700">
+              <p>以太网 / SDK 机型，标定由厂商控制台管理，不在本页做舵机行程标定。</p>
+            </CardContent>
+          </Card>
+        ) :
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
             <CardHeader>
@@ -830,7 +919,8 @@ const Calibration = () => {
                             const rangeComplete = isMotorRangeComplete(
                               calibrationStatus.device_type,
                               motor,
-                              totalRange
+                              totalRange,
+                              currentModel?.calibration_targets?.[deviceType]
                             );
 
                             return (
@@ -905,7 +995,8 @@ const Calibration = () => {
                     isMotorRangeComplete(
                       calibrationStatus.device_type,
                       motor,
-                      range.max - range.min
+                      range.max - range.min,
+                      currentModel?.calibration_targets?.[deviceType]
                     )
                   );
                 return (
@@ -1104,6 +1195,15 @@ const Calibration = () => {
           </Card>
         )}
       </div>
+
+      <RobotModelImportDialog
+        open={modelImportOpen}
+        onOpenChange={setModelImportOpen}
+        onImported={async (model) => {
+          await refreshRobotModels();
+          await handleModelChange(model.id);
+        }}
+      />
 
       <PortDetectionModal
         open={showPortDetection}

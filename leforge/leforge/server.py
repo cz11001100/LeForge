@@ -39,6 +39,7 @@ from starlette.types import Scope
 
 # Import our custom recording functionality
 from . import datasets as dataset_browser, record as _record
+from . import robot_models
 from .dataset_quality.api import router as dataset_quality_router
 from .datasets import analyze_dataset
 
@@ -2876,6 +2877,12 @@ def upsert_robot(name: str, data: dict, create: bool = False):
     """
     if not is_valid_robot_name(name):
         return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid robot name"})
+    model = (data or {}).get("model")
+    if isinstance(model, str) and model.strip() and not robot_models.is_known_model(model.strip()):
+        return JSONResponse(
+            status_code=400,
+            content={"status": "error", "message": f"未知机械臂型号: {model}"},
+        )
     try:
         if create:
             if get_robot_record(name) is not None:
@@ -2903,6 +2910,105 @@ def delete_robot(name: str):
     if delete_robot_record(name):
         return {"status": "success"}
     return JSONResponse(status_code=404, content={"status": "error", "message": "Robot not found"})
+
+
+# ============================================================================
+# Robot models (arm families: built-in + user-imported)
+
+
+@app.get("/robot-models")
+def get_robot_models():
+    """List every known arm model (built-in so101/ms6mt + imported ones)."""
+    return {"status": "success", "models": robot_models.list_models()}
+
+
+@app.get("/robot-models/{model_id}")
+def get_robot_model(model_id: str):
+    model = robot_models.get_model(model_id)
+    if model is None:
+        return JSONResponse(status_code=404, content={"status": "error", "message": "Model not found"})
+    return {"status": "success", "model": model}
+
+
+@app.post("/robot-models/import")
+async def import_robot_model(request: Request):
+    """Import a new arm model.
+
+    Multipart form fields:
+      - ``manifest``: JSON text or an uploaded ``model.json`` file with
+        ``{id, name, kind: "serial"|"ethernet", motors?: [{name,id,model?}],
+        calibration_targets?: {teleop?, robot?}, description?}``
+      - ``urdf``: optional ``.urdf`` file
+      - ``meshes``: optional repeated ``.stl``/``.dae``/``.obj``/``.ply`` files
+    """
+    try:
+        form = await request.form()
+    except Exception as exc:
+        return JSONResponse(
+            status_code=400, content={"status": "error", "message": f"无法解析上传表单: {exc}"}
+        )
+
+    raw = form.get("manifest")
+    if raw is None:
+        return JSONResponse(
+            status_code=400, content={"status": "error", "message": "缺少 manifest（型号清单 JSON）"}
+        )
+    try:
+        if hasattr(raw, "read"):
+            manifest_text = (await raw.read()).decode("utf-8", "replace")
+        else:
+            manifest_text = str(raw)
+        manifest = json.loads(manifest_text)
+    except json.JSONDecodeError as exc:
+        return JSONResponse(
+            status_code=400, content={"status": "error", "message": f"manifest 不是合法 JSON: {exc}"}
+        )
+
+    urdf = form.get("urdf")
+    urdf_name = None
+    urdf_bytes = None
+    if hasattr(urdf, "read"):
+        urdf_name = getattr(urdf, "filename", None)
+        urdf_bytes = await urdf.read()
+
+    meshes: dict[str, bytes] = {}
+    for item in form.getlist("meshes"):
+        if hasattr(item, "read"):
+            fname = os.path.basename(getattr(item, "filename", "") or "")
+            if fname:
+                meshes[fname] = await item.read()
+
+    try:
+        model = robot_models.import_model(
+            manifest,
+            urdf_name=urdf_name,
+            urdf_bytes=urdf_bytes,
+            meshes=meshes,
+        )
+    except FileExistsError as exc:
+        return JSONResponse(status_code=409, content={"status": "error", "message": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+    return {"status": "success", "model": model}
+
+
+@app.delete("/robot-models/{model_id}")
+def delete_robot_model(model_id: str):
+    try:
+        robot_models.delete_model(model_id)
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+    except FileNotFoundError:
+        return JSONResponse(status_code=404, content={"status": "error", "message": "Model not found"})
+    return {"status": "success"}
+
+
+@app.get("/robot-models/{model_id}/files/{filename}")
+def get_robot_model_file(model_id: str, filename: str):
+    path = robot_models.model_file_path(model_id, filename)
+    if path is None:
+        return JSONResponse(status_code=404, content={"status": "error", "message": "File not found"})
+    return FileResponse(path)
 
 
 @app.on_event("startup")

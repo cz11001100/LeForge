@@ -1,0 +1,248 @@
+import React, { useState } from "react";
+import { AlertTriangle, Bot, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Dialog, DialogContent, DialogFooter } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import DialogHeading from "@/components/ui/DialogHeading";
+import { useApi } from "@/contexts/ApiContext";
+import { useToast } from "@/hooks/use-toast";
+import type { RobotModel, RobotModelKind } from "@/lib/robotModels";
+
+interface Props {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onImported?: (model: RobotModel) => void | Promise<void>;
+}
+
+/** Parse "joint:1" lines into the motors table. */
+const parseMotors = (text: string): { name: string; id: number }[] => {
+  const out: { name: string; id: number }[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = line.match(/^([A-Za-z0-9_.-]+)\s*[:：]\s*(\d+)$/);
+    if (!m) throw new Error(`电机表行格式不对（应为 关节名:ID）：${line}`);
+    out.push({ name: m[1], id: Number(m[2]) });
+  }
+  return out;
+};
+
+const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImported }) => {
+  const { baseUrl } = useApi();
+  const { toast } = useToast();
+  const [modelId, setModelId] = useState("");
+  const [name, setName] = useState("");
+  const [kind, setKind] = useState<RobotModelKind>("serial");
+  const [motorsText, setMotorsText] = useState("");
+  const [urdfFile, setUrdfFile] = useState<File | null>(null);
+  const [meshFiles, setMeshFiles] = useState<File[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reset = () => {
+    setModelId("");
+    setName("");
+    setKind("serial");
+    setMotorsText("");
+    setUrdfFile(null);
+    setMeshFiles([]);
+    setError(null);
+  };
+
+  const handleSubmit = async () => {
+    setError(null);
+    let motors: { name: string; id: number }[] = [];
+    try {
+      if (kind === "serial") motors = parseMotors(motorsText);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    if (kind === "serial" && motors.length === 0) {
+      setError("串口机型需要填写关节电机表（每行 关节名:ID）");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const manifest =
+        kind === "serial"
+          ? { id: modelId.trim(), name: name.trim(), kind, motors }
+          : { id: modelId.trim(), name: name.trim(), kind };
+      const form = new FormData();
+      form.append("manifest", JSON.stringify(manifest));
+      if (urdfFile) form.append("urdf", urdfFile);
+      for (const f of meshFiles) form.append("meshes", f);
+      const res = await fetch(`${baseUrl}/robot-models/import`, {
+        method: "POST",
+        body: form,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.status !== "success") {
+        setError(data.message || `导入失败（HTTP ${res.status}）`);
+        return;
+      }
+      const model = data.model as RobotModel;
+      toast({ title: "已新建型号", description: model.name || model.id });
+      reset();
+      onOpenChange(false);
+      await onImported?.(model);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!submitting) onOpenChange(next);
+      }}
+    >
+      <DialogContent className="flex w-[calc(100%-1.5rem)] flex-col gap-0 overflow-hidden border-sky-200 bg-sky-100 p-0 text-slate-900 sm:max-w-[560px]">
+        <DialogHeading
+          icon={<Bot className="h-4 w-4 text-blue-600" />}
+          iconClassName="bg-blue-100"
+          title="新建机械臂型号 New arm model"
+          description="导入型号清单、关节电机表与可选 URDF / 网格。"
+        />
+
+        <div className="space-y-4 px-6 py-5">
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-2">
+              <Label htmlFor="rm-id" className="text-sm font-medium text-slate-700">
+                型号 ID
+              </Label>
+              <Input
+                id="rm-id"
+                value={modelId}
+                onChange={(e) => setModelId(e.target.value)}
+                placeholder="my_arm"
+                disabled={submitting}
+                className="bg-sky-50 border-sky-300 text-slate-900"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="rm-name" className="text-sm font-medium text-slate-700">
+                显示名称
+              </Label>
+              <Input
+                id="rm-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="My Arm"
+                disabled={submitting}
+                className="bg-sky-50 border-sky-300 text-slate-900"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <Label className="text-sm font-medium text-slate-700">连接类型</Label>
+            <Select
+              value={kind}
+              onValueChange={(v) => setKind(v as RobotModelKind)}
+              disabled={submitting}
+            >
+              <SelectTrigger className="bg-sky-50 border-sky-300 text-slate-900">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
+                <SelectItem value="serial">串口舵机（Feetech 总线，可标定）</SelectItem>
+                <SelectItem value="ethernet">以太网 SDK（控制柜）</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {kind === "serial" && (
+            <div className="space-y-2">
+              <Label htmlFor="rm-motors" className="text-sm font-medium text-slate-700">
+                关节电机表（每行 关节名:ID）
+              </Label>
+              <textarea
+                id="rm-motors"
+                value={motorsText}
+                onChange={(e) => setMotorsText(e.target.value)}
+                placeholder={"shoulder_pan:1\nshoulder_lift:2"}
+                disabled={submitting}
+                rows={4}
+                className="w-full rounded-md border border-sky-300 bg-sky-50 px-3 py-2 font-mono text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              />
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <Label htmlFor="rm-urdf" className="text-sm font-medium text-slate-700">
+              URDF 文件（可选）
+            </Label>
+            <Input
+              id="rm-urdf"
+              type="file"
+              accept=".urdf"
+              disabled={submitting}
+              onChange={(e) => setUrdfFile(e.target.files?.[0] ?? null)}
+              className="bg-sky-50 border-sky-300 text-slate-900 file:text-slate-800"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="rm-meshes" className="text-sm font-medium text-slate-700">
+              网格文件（可选，可多选 STL / DAE / OBJ）
+            </Label>
+            <Input
+              id="rm-meshes"
+              type="file"
+              accept=".stl,.STL,.dae,.DAE,.obj,.OBJ,.ply,.PLY"
+              multiple
+              disabled={submitting}
+              onChange={(e) => setMeshFiles(Array.from(e.target.files ?? []))}
+              className="bg-sky-50 border-sky-300 text-slate-900 file:text-slate-800"
+            />
+          </div>
+
+          {error ? (
+            <Alert className="bg-red-100 border-red-300 text-red-700">
+              <AlertTriangle className="h-4 w-4" />
+              <AlertDescription className="break-all">{error}</AlertDescription>
+            </Alert>
+          ) : null}
+        </div>
+
+        <DialogFooter className="border-t border-sky-200/70 bg-sky-100/60 px-6 py-3">
+          <Button
+            variant="outline"
+            disabled={submitting}
+            onClick={() => onOpenChange(false)}
+            className="border-sky-400 text-slate-600 hover:bg-sky-200 hover:text-slate-900"
+          >
+            取消
+          </Button>
+          <Button
+            onClick={handleSubmit}
+            disabled={!modelId.trim() || !name.trim() || submitting}
+            className="bg-green-600 text-white hover:bg-green-700 disabled:opacity-40"
+          >
+            {submitting ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <Bot className="w-4 h-4 mr-2" />
+            )}
+            {submitting ? "导入中…" : "导入型号"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+export default RobotModelImportDialog;

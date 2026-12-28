@@ -15,6 +15,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
+import { DEFAULT_ROBOT_MODEL, modelOptionLabel, useRobotModels } from "@/lib/robotModels";
 
 interface RobotSelectorProps {
   selectedName: string | null;
@@ -34,7 +35,8 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
 
-  const [model,setModel] = useState("so101");
+  const [model,setModel] = useState(DEFAULT_ROBOT_MODEL);
+  const { models } = useRobotModels();
   const trimmed = query.trim();
   const matchesExisting = availableNames.some(
     (n) => n.toLowerCase() === trimmed.toLowerCase()
@@ -49,7 +51,7 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
       : `新建 "${trimmed}"`;
 
   const reset = () => {
-    setModel("so101");
+    setModel(DEFAULT_ROBOT_MODEL);
     setQuery("");
     setOpen(false);
   };
@@ -132,8 +134,9 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
             新建机型
             <select aria-label="新建机型" className="rounded-md border border-sky-300 bg-sky-50 p-2 flex-1" value={model}
               onKeyDown={e=>e.stopPropagation()} onChange={e=>setModel(e.target.value)}>
-              <option value="so101">SO-100 / SO-101 · 串口</option>
-              <option value="ms6mt">QKM MS6MT · 以太网</option>
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>{modelOptionLabel(m)}</option>
+              ))}
             </select>
           </label>
           <button
