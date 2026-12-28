@@ -744,7 +744,7 @@ const Calibration = () => {
 
         {robotName && robot?.name !== robotName ? <p className="text-slate-700">正在读取机器人配置…</p> :
         robot?.model === "ms6mt" ? <MS6MTConnection key={robot.name} name={robot.name} /> :
-        currentKind === "ethernet" ? (
+        currentKind !== "serial" ? (
           <Card className="bg-sky-50/70 border-sky-300 backdrop-blur-sm">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-slate-800">
@@ -753,7 +753,11 @@ const Calibration = () => {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 text-sm text-slate-700">
-              <p>以太网 / SDK 机型，标定由厂商控制台管理，不在本页做舵机行程标定。</p>
+              <p>
+                {currentKind === "ethernet"
+                  ? "以太网 / SDK 机型，标定由厂商控制台管理，不在本页做舵机行程标定。"
+                  : "该连接类型暂不支持网页舵机标定。"}
+              </p>
             </CardContent>
           </Card>
         ) :

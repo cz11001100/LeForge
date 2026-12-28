@@ -17,8 +17,9 @@
 A *model* describes an arm family (SO-101, QKM MS6MT, a user's own arm):
 
 - ``id`` / ``name``: slug + display name.
-- ``kind``: ``serial`` (Feetech bus arm, calibrated on the calibration page)
-  or ``ethernet`` (SDK / control-cabinet arm, not calibrated via the bus).
+- ``kind``: ``serial`` (Feetech servo bus behind a USB-TTL adapter, calibrated
+  on the calibration page), ``ethernet`` (SDK / control-cabinet arm, e.g. MS6MT)
+  or ``other`` (anything else: CAN, ROS2, ... — metadata only, no web calib).
 - ``motors``: serial arms only — joint name → servo id list.
 - ``calibration_targets``: optional per-joint range targets used to tick the
   "range complete" indicator on the calibration page.
@@ -41,7 +42,7 @@ from typing import Any
 from .utils import config
 
 _MODEL_ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,31}$")
-_MODEL_KINDS = ("serial", "ethernet")
+_MODEL_KINDS = ("serial", "ethernet", "other")
 _MESH_EXTS = (".stl", ".dae", ".obj", ".ply")
 _MAX_URDF_BYTES = 5 * 1024 * 1024
 _MAX_MESH_BYTES = 128 * 1024 * 1024

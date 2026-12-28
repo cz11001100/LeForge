@@ -34,6 +34,7 @@
 - **ms6mt_leader 拆仓**：双臂主臂的 CAD/BOM/URDF 硬件资料迁至 `cz11001100/ms6mt-leader`（私有），与 LeForge 产品树隔离，为后续多机型导入铺路；`MS6MT.md` 移入 `docs/ms6mt.md`
 - **docs 整理**：`工作计划书及应用场景猜想.docx` 转为 `docs/work-plan.md`（Word 不可 diff，中文名在 Windows 检出易出问题）
 - **SIM 板型号统一到 `/robot-models`**：`SimRobotTile` 型号选项改读接口（`so101` / `ms6mt` + 导入型号），旧 localStorage 的 `SO-ARM101` / `MS6MT_TH6` 自动迁移
+- **机型连接类型标注更名**：导入弹窗的「串口舵机」改成「USB TTL 串口（舵机总线，可标定）」，并新增第三类 `other`（CAN / ROS2 等，仅登记，不做网页标定）
 - **升级脚本回显当前版本**：`install.sh` 的 pull 成功/失败都打印当前 commit 短哈希与标题，非 main 分支给出提示；`upgrade.ps1` pull 后回显当前版本；`install.ps1` 内置场景检查文案同步为 `leforge/sim/`
 
 ### 移除

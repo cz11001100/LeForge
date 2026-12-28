@@ -122,6 +122,9 @@ def test_import_model_validation(tmp_lerobot_home, client: TestClient) -> None:
     eth = post(_manifest(id="eth_arm", name="Eth Arm", kind="ethernet", motors=None))
     assert eth.status_code == 200, eth.text
     assert eth.json()["model"]["kind"] == "ethernet"
+    other = post(_manifest(id="can_arm", name="CAN Arm", kind="other", motors=None))
+    assert other.status_code == 200, other.text
+    assert other.json()["model"]["kind"] == "other"
 
 
 def test_robot_record_model_update_and_clean(tmp_lerobot_home, monkeypatch) -> None:

@@ -148,7 +148,7 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
           </div>
 
           <div className="space-y-2">
-            <Label className="text-sm font-medium text-slate-700">连接类型</Label>
+            <Label className="text-sm font-medium text-slate-700">连接类型 / 标定方式</Label>
             <Select
               value={kind}
               onValueChange={(v) => setKind(v as RobotModelKind)}
@@ -158,8 +158,9 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="bg-sky-50 border-sky-300 text-slate-900">
-                <SelectItem value="serial">串口舵机（Feetech 总线，可标定）</SelectItem>
-                <SelectItem value="ethernet">以太网 SDK（控制柜）</SelectItem>
+                <SelectItem value="serial">USB TTL 串口（舵机总线，可标定）</SelectItem>
+                <SelectItem value="ethernet">以太网（控制柜 / SDK，如 MS6MT）</SelectItem>
+                <SelectItem value="other">其他连接（CAN / ROS2 等，不做网页标定）</SelectItem>
               </SelectContent>
             </Select>
           </div>

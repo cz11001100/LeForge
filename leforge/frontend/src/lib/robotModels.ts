@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useApi } from "@/contexts/ApiContext";
 
 /** Arm family ("型号") as served by GET /robot-models. */
-export type RobotModelKind = "serial" | "ethernet";
+export type RobotModelKind = "serial" | "ethernet" | "other";
 
 export interface RobotModelMotor {
   name: string;
@@ -33,7 +33,11 @@ export const FALLBACK_MODELS: RobotModel[] = [
 ];
 
 export const modelKindLabel = (kind: RobotModelKind): string =>
-  kind === "ethernet" ? "以太网 SDK" : "串口舵机";
+  kind === "ethernet"
+    ? "以太网 SDK"
+    : kind === "other"
+      ? "其他连接"
+      : "USB TTL 串口";
 
 /** "SO-100 / SO-101 · 串口舵机" style option label. */
 export const modelOptionLabel = (m: RobotModel): string =>
