@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Bot } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { modelOptionLabel, useRobotModels, type RobotModel } from "@/lib/robotModels";
+import RobotModelImportDialog from "@/components/RobotModelImportDialog";
 
 interface SimRobotTileProps {
   model: string;
@@ -18,7 +19,8 @@ interface SimRobotTileProps {
 
 /** SIM-board Robot tile: pick the simulated arm model, no calibration/ports. */
 const SimRobotTile: React.FC<SimRobotTileProps> = ({ model, onModelChange, onTeleop }) => {
-  const { models } = useRobotModels();
+  const { models, refresh: refreshModels } = useRobotModels();
+  const [importOpen, setImportOpen] = useState(false);
   const options: RobotModel[] = models.some((m) => m.id === model)
     ? models
     : [...models, { id: model, name: model, kind: "serial" }];
@@ -35,7 +37,13 @@ const SimRobotTile: React.FC<SimRobotTileProps> = ({ model, onModelChange, onTel
         <div className="min-w-0 flex-1">
           <Select
             value={model}
-            onValueChange={(value) => onModelChange(value)}
+            onValueChange={(value) => {
+              if (value === "__import__") {
+                setImportOpen(true);
+                return;
+              }
+              onModelChange(value);
+            }}
           >
             <SelectTrigger className="bg-sky-50 border-sky-300 px-2 text-xs text-slate-900 hover:bg-sky-200">
               <SelectValue />
@@ -46,6 +54,7 @@ const SimRobotTile: React.FC<SimRobotTileProps> = ({ model, onModelChange, onTel
                   {modelOptionLabel(m)}
                 </SelectItem>
               ))}
+              <SelectItem value="__import__">＋ 新建机械臂型号…</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -57,6 +66,14 @@ const SimRobotTile: React.FC<SimRobotTileProps> = ({ model, onModelChange, onTel
           Teleoperation
         </Button>
       </div>
+      <RobotModelImportDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        onImported={async (m) => {
+          await refreshModels();
+          onModelChange(m.id);
+        }}
+      />
     </div>
   );
 };

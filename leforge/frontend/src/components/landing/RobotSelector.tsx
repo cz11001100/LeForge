@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
 import { DEFAULT_ROBOT_MODEL, modelOptionLabel, useRobotModels } from "@/lib/robotModels";
+import RobotModelImportDialog from "@/components/RobotModelImportDialog";
 
 interface RobotSelectorProps {
   selectedName: string | null;
@@ -36,7 +37,8 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
   const [query, setQuery] = useState("");
 
   const [model,setModel] = useState(DEFAULT_ROBOT_MODEL);
-  const { models } = useRobotModels();
+  const { models, refresh: refreshModels } = useRobotModels();
+  const [modelImportOpen, setModelImportOpen] = useState(false);
   const trimmed = query.trim();
   const matchesExisting = availableNames.some(
     (n) => n.toLowerCase() === trimmed.toLowerCase()
@@ -68,6 +70,7 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
   };
 
   return (
+    <>
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
@@ -148,9 +151,29 @@ const RobotSelector: React.FC<RobotSelectorProps> = ({
             <Plus className="h-4 w-4" />
             {createLabel}
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setModelImportOpen(true);
+            }}
+            className="flex w-full items-center gap-2 border-t border-sky-200 px-3 py-2 text-sm text-blue-700 hover:bg-sky-200"
+          >
+            <Plus className="h-4 w-4" />
+            新建机械臂型号…
+          </button>
         </Command>
       </PopoverContent>
     </Popover>
+    <RobotModelImportDialog
+      open={modelImportOpen}
+      onOpenChange={setModelImportOpen}
+      onImported={async (m) => {
+        await refreshModels();
+        setModel(m.id);
+      }}
+    />
+    </>
   );
 };
 
