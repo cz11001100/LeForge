@@ -1,0 +1,95 @@
+<mujoco model="MS6MT table">
+  <compiler angle="radian" eulerseq="XYZ" balanceinertia="true" />
+  <option timestep="0.002" integrator="implicitfast" cone="elliptic" impratio="8" iterations="40" />
+  <default>
+    <geom friction="1.4 0.003 0.0001" condim="4" solref=".006 1" solimp=".95 .99 .001" contype="1" conaffinity="3" />
+  </default>
+  <worldbody>
+    <geom type="box" pos="0 -.265 -.028" size=".66 .58 .028" contype="2" conaffinity="3" />
+    <geom type="box" pos="0 0 .023" size=".10 .10 .023" />
+    <geom type="box" pos="0.345 -0.46 .033" size="0.006 0.116 .033" contype="2" conaffinity="3" />
+    <geom type="box" pos="0.12499999999999999 -0.46 .033" size="0.006 0.116 .033" contype="2" conaffinity="3" />
+    <geom type="box" pos="0.235 -0.35000000000000003 .033" size="0.104 0.006 .033" contype="2" conaffinity="3" />
+    <geom type="box" pos="0.235 -0.5700000000000001 .033" size="0.104 0.006 .033" contype="2" conaffinity="3" />
+    <body name="J1" pos="0 0 .1655" euler="0 0 0" gravcomp="1">
+      <inertial pos="-0.03E-03 -2.08E-03 -15.85E-03" mass="4.13" fullinertia="8916.60E-06 8883.21E-06 7096.73E-06 -3.29E-06 -32.53E-06 -111.06E-06" />
+      <joint name="J1" axis="0 0 1" range="-3.1416 3.1416" armature="1" damping="1" />
+      <geom type="capsule" size=".054" fromto="0 0 -.03 0 0 .018" />
+      <body name="J2" pos="0 0 0" euler="1.5708 0 0" gravcomp="1">
+        <inertial pos="-220.24E-03 -0.01E-03 143.09E-03" mass="9.51" fullinertia="21119.26E-06 457605.24E-06 453014.45E-06 123.91E-06 -3186.38E-06 7.37E-06" />
+        <joint name="J2" axis="0 0 1" range="-3.1416 3.1416" armature=".9" damping="1" />
+        <geom type="capsule" size=".054" fromto="0 0 .14 -.45 0 .14" />
+        <body name="J3" pos="-0.45 0 0.0205" euler="0 0 0" gravcomp="1">
+          <inertial pos="-239.31E-03 -0.02E-03 8.67E-03" mass="3.04" fullinertia="5661.19E-06 92776.14E-06 91963.40E-06 7.17E-06 -1431.26E-06 -16.55E-06" />
+          <joint name="J3" axis="0 0 1" range="-3.1416 3.1416" armature=".45" damping="1" />
+          <geom type="capsule" size=".054" fromto="0 0 0 -.3975 0 0" />
+          <body name="J4" pos="-0.3975 0 0" euler="0 0 0" gravcomp="1">
+            <inertial pos="-0.05E-03 -13.81E-03 112.26E-03" mass="1.44" fullinertia="1784.20E-06 1328.56E-06 1741.24E-06 -7.32E-06 1.77E-06 -47.48E-06" />
+            <joint name="J4" axis="0 0 1" range="-3.1416 3.1416" armature=".15" damping="1" />
+            <geom type="capsule" size=".038" fromto="0 0 .08 0 0 .1145" />
+            <body name="J5" pos="0 0 0.1145" euler="1.5708 0 0" gravcomp="1">
+              <inertial pos="0.01E-03 11.71E-03 112.47E-03" mass="1.33" fullinertia="1469.10E-06 1200.30E-06 1452.83E-06 -8.27E-06 -1.36E-06 37.23E-06" />
+              <joint name="J5" axis="0 0 1" range="-3.1416 3.1416" armature=".1" damping="1" />
+              <geom type="capsule" size=".038" fromto="0 0 .09 0 0 .115" />
+              <body name="J6" pos="0 0.1035 0.1145" euler="1.5708 0 3.1416" gravcomp="1">
+                <inertial pos="0.00E-03 -0.01E-03 -23.68E-03" mass="0.38" fullinertia="277.13E-06 266.57E-06 390.28E-06 0.29E-06 0.03E-06 0.07E-06" />
+                <joint name="J6" axis="0 0 1" range="-3.1416 3.1416" armature=".08" damping="1" />
+                <geom type="capsule" size=".038" fromto="0 0 -.03 0 0 .022" />
+                <body name="palm" pos="0 0 0.075" euler="1.5708 0 0" gravcomp="1">
+                  <inertial pos="0.01 0 0" mass="0.85" fullinertia="0.00045 0.00045 0.00045 0 0 0" />
+                  <geom type="box" pos=".01 0 0" size=".0575 .031 .031" />
+                  <site name="tcp" pos="0 .077 0" size=".003" />
+                  <body name="left" pos="0.0045 0.03 -0.0102" euler="1.5708 0 1.5708" gravcomp="1">
+                    <inertial pos="0.035 0.018 0.013" mass="0.05" fullinertia="0.00002 0.00002 0.00001 0 0 0" />
+                    <joint type="slide" axis="0 0 -1" range="0 .05" name="left" armature=".025" damping="3" />
+                    <geom type="box" pos=".0365 .01 -.013" size=".0335 .01 .0085" friction="2 .005 .0001" />
+                  </body>
+                  <body name="right" pos="-0.0045 0.03 0.0102" euler="-1.5708 0 1.5708" gravcomp="1">
+                    <inertial pos="0.035 0.018 0.013" mass="0.05" fullinertia="0.00002 0.00002 0.00001 0 0 0" />
+                    <joint type="slide" axis="0 0 -1" range="0 .05" name="right" armature=".025" damping="3" />
+                    <geom type="box" pos=".0365 .01 -.013" size=".0335 .01 .0085" friction="2 .005 .0001" />
+                  </body>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="cube0" pos="-0.315 -0.415 .024">
+      <freejoint />
+      <geom type="box" pos="0 0 0" size=".024 .024 .024" mass=".055" contype="2" conaffinity="3" />
+    </body>
+    <body name="cube1" pos="-0.155 -0.54 .024">
+      <freejoint />
+      <geom type="box" pos="0 0 0" size=".024 .024 .024" mass=".055" contype="2" conaffinity="3" />
+    </body>
+    <body name="cube2" pos="0 -0.43 .024">
+      <freejoint />
+      <geom type="box" pos="0 0 0" size=".024 .024 .024" mass=".055" contype="2" conaffinity="3" />
+    </body>
+    <body name="cube3" pos="-0.114 -0.305 .024">
+      <freejoint />
+      <geom type="box" pos="0 0 0" size=".024 .024 .024" mass=".055" contype="2" conaffinity="3" />
+    </body>
+  </worldbody>
+  <contact>
+    <!-- Non-adjacent simplified envelopes overlap around the shoulder and wrist bearings. -->
+    <exclude body1="J1" body2="J3"/>
+    <exclude body1="J4" body2="J6"/>
+    <exclude body1="J5" body2="palm"/>
+  </contact>
+  <equality>
+    <joint joint1="left" joint2="right" polycoef="0 1 0 0 0" solref=".004 1" />
+  </equality>
+  <actuator>
+    <position joint="J1" kp="9500" dampratio="1" forcerange="-100 100" />
+    <position joint="J2" kp="12500" dampratio="1" forcerange="-100 100" />
+    <position joint="J3" kp="7000" dampratio="1" forcerange="-100 100" />
+    <position joint="J4" kp="2000" dampratio="1" forcerange="-100 100" />
+    <position joint="J5" kp="1500" dampratio="1" forcerange="-100 100" />
+    <position joint="J6" kp="1200" dampratio="1" forcerange="-100 100" />
+    <position joint="left" kp="4500" dampratio="1" forcerange="-35 35" />
+    <position joint="right" kp="4500" dampratio="1" forcerange="-35 35" />
+  </actuator>
+</mujoco>

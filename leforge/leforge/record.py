@@ -282,6 +282,8 @@ def create_record_config(request: RecordingRequest) -> RecordConfig:
     logger.info("Recording request backend=%s ema_alpha=%s", request.backend, request.ema_alpha)
     mode = normalize_teleop_mode(request.teleop_mode)
     backend = normalize_robot_backend(request.backend)
+    if backend == "ms6mt":
+        raise ValueError("MS6MT 请使用 原生机器人配置页，禁止通过 SO-101 工作流发送动作。")
     validation_error = _validate_recording_request(request, mode, backend)
     if validation_error:
         raise ValueError(validation_error)

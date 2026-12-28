@@ -445,6 +445,23 @@ const Landing = () => {
             emaEnabled={emaEnabled}
             emaAlpha={emaAlpha}
           />
+          {selectedRecord?.model === "ms6mt" ? <>
+            {([
+              ["数据集 Dataset", "录制与回放", "recording"],
+              ["模型 Model", "离线训练", "training"],
+              ["评估 Evaluation", "离线推理", "inference"],
+            ] as const).map(([title, label, route]) => (
+              <div className="forge-tile flex flex-col gap-2" key={route}>
+                <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center">{title}</h3>
+                <Button onClick={()=>navigate("/"+route+"?ms6mt="+encodeURIComponent(selectedRecord.name))}
+                  className="w-full bg-blue-600 hover:bg-blue-700 text-white">{label}</Button>
+              </div>
+            ))}
+            <div className="forge-tile flex flex-col justify-center gap-2 md:col-span-2">
+              <strong>MS6MT · 单臂七轴</strong>
+              <p className="text-sm">PICO 暂未接入。录制只读反馈，离线验证不会驱动真机。</p>
+            </div>
+          </> : <>
           <div className="forge-tile flex flex-col gap-2">
             <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center gap-2 min-[1800px]:text-[15px]">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-purple-100">
@@ -645,6 +662,7 @@ const Landing = () => {
               </PopoverContent>
             </Popover>
           </div>
+          </>}
         </div>
       </div>
 

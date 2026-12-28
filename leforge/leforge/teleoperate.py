@@ -229,6 +229,8 @@ def handle_start_teleoperation(request: TeleoperateRequest, websocket_manager=No
 
     mode = normalize_teleop_mode(request.teleop_mode)
     backend = normalize_robot_backend(request.backend)
+    if backend == "ms6mt":
+        return {"success": False, "status_code": 400, "message": "MS6MT 请使用 原生机器人配置页，禁止通过 SO-101 工作流发送动作。"}
 
     with _state_lock:
         if teleoperation_active:

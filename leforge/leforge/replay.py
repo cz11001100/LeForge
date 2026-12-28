@@ -78,6 +78,8 @@ def handle_start_replay(request: ReplayRequest) -> dict[str, Any]:
     from . import record as _record, rollout as _rollout, teleoperate as _teleoperate
 
     backend = normalize_robot_backend(request.backend)
+    if backend == "ms6mt":
+        return {"success": False, "status_code": 400, "message": "MS6MT 请使用 原生机器人配置页，禁止通过 SO-101 工作流发送动作。"}
     if not request.repo_id:
         return {"success": False, "status_code": 400, "message": "A dataset repo_id is required"}
     if request.episode < 0:

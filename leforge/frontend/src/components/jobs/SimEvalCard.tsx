@@ -44,6 +44,7 @@ const SMOOTH_DEFAULT = 0.5;
 const ENSEMBLE_DEFAULT = "0.01";
 
 interface SimEvalConfig {
+  graspAssist: boolean;
   nEpisodes: number;
   maxSteps: string;
   batchSize: number;
@@ -55,6 +56,7 @@ interface SimEvalConfig {
 }
 
 const DEFAULT_CONFIG: SimEvalConfig = {
+  graspAssist: false,
   nEpisodes: 10,
   maxSteps: "400",
   batchSize: 1,

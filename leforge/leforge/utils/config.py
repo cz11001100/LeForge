@@ -423,7 +423,7 @@ def is_valid_robot_name(name: str) -> bool:
 
 
 def _empty_record(name: str) -> dict:
-    record: dict = {"name": name}
+    record: dict = {"name": name, "model": "so101"}
     for field in _ROBOT_STRING_FIELDS:
         record[field] = ""
     for field in _ROBOT_LIST_FIELDS:
@@ -485,6 +485,8 @@ def save_robot_record(name: str, data: dict, allow_create: bool = True) -> bool:
         return False
 
     record = existing if existing is not None else _empty_record(name)
+    if existing is None and data.get("model") == "ms6mt":
+        record["model"] = "ms6mt"
     for field in _ROBOT_STRING_FIELDS:
         if field in data and isinstance(data[field], str):
             record[field] = data[field]
@@ -517,7 +519,7 @@ def is_robot_record_clean(record: dict) -> bool:
     referenced calibration files exist on disk. Cameras are optional and don't
     affect cleanliness.
     """
-    if not record:
+    if not record or record.get("model") == "ms6mt":
         return False
     for field in _ROBOT_STRING_FIELDS:
         value = record.get(field, "")

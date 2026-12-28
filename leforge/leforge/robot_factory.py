@@ -30,18 +30,23 @@ if TYPE_CHECKING:
     from lerobot.robots.robot import Robot
 
 ROBOT_BACKEND_HARDWARE = "hardware"
+ROBOT_BACKEND_MS6MT = "ms6mt"
 ROBOT_BACKEND_SIM = "sim"
 DEFAULT_SIM_ROBOT_ID = "leforge_sim"
 
 
 def normalize_robot_backend(value: str | None) -> str:
     """Map an incoming backend string onto a supported Robot implementation."""
+    if value == ROBOT_BACKEND_MS6MT:
+        return ROBOT_BACKEND_MS6MT
     return ROBOT_BACKEND_SIM if value == ROBOT_BACKEND_SIM else ROBOT_BACKEND_HARDWARE
 
 
 def create_robot_config(
     *,
     backend: str,
+    ms6mt_mode: str = "preview",
+    ms6mt_pgia: bool = False,
     follower_port: str = "",
     follower_config_name: str = "",
     ema_alpha: float | None = None,
@@ -58,6 +63,9 @@ def create_robot_config(
     from the environment itself, so hardware camera configs are ignored there.
     """
     backend = normalize_robot_backend(backend)
+    if backend == ROBOT_BACKEND_MS6MT:
+        from lerobot.robots.ms6mt import MS6MTConfig
+        return MS6MTConfig(id="qkm_ms6mt", mode=ms6mt_mode, pgia=ms6mt_pgia, cameras=cameras or {})
     if backend == ROBOT_BACKEND_SIM:
         from lerobot.envs.configs import HubEnvConfig
         from lerobot.robots.sim_robot import SimRobotConfig
@@ -100,6 +108,8 @@ def robot_cli_args(
     LeForge's frontend-dict formatting, while SimRobot cameras are owned by the
     environment and must not be overridden.
     """
+    if backend == ROBOT_BACKEND_MS6MT:
+        raise ValueError("MS6MT 不接受 SO-101 的回放或策略下发，请使用机器人配置页。")
     if normalize_robot_backend(backend) == ROBOT_BACKEND_SIM:
         args = [
             "--robot.type=sim",
@@ -124,6 +134,8 @@ def robot_cli_args(
 def create_robot(
     *,
     backend: str,
+    ms6mt_mode: str = "preview",
+    ms6mt_pgia: bool = False,
     follower_port: str = "",
     follower_config_name: str = "",
     ema_alpha: float | None = None,
@@ -135,6 +147,7 @@ def create_robot(
 ) -> Robot:
     """Construct an unconnected follower using the requested backend."""
     config = create_robot_config(
+        ms6mt_mode=ms6mt_mode, ms6mt_pgia=ms6mt_pgia,
         backend=backend,
         follower_port=follower_port,
         follower_config_name=follower_config_name,
@@ -149,6 +162,10 @@ def create_robot(
         from lerobot.robots.sim_robot import SimRobot
 
         return SimRobot(config)
+
+    if backend == ROBOT_BACKEND_MS6MT:
+        from lerobot.robots.ms6mt import MS6MT
+        return MS6MT(config)
 
     from lerobot.robots.so_follower import SO101Follower
 
