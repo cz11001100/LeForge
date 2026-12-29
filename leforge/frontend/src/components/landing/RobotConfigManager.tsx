@@ -11,6 +11,7 @@ interface RobotConfigManagerProps {
   selectedName: string | null;
   selectedRecord: RobotRecord | null;
   availableNames: string[];
+  records: Record<string, RobotRecord>;
   isLoading: boolean;
   selectRobot: (name: string) => void;
   createRobot: (name: string, model?: string) => Promise<boolean>;
@@ -23,6 +24,7 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
   selectedName,
   selectedRecord,
   availableNames,
+  records,
   isLoading,
   selectRobot,
   createRobot,
@@ -65,6 +67,7 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
       robot={selectedRecord}
       selectedName={selectedName}
       availableNames={availableNames}
+      records={records}
       isLoading={isLoading}
       onSelect={selectRobot}
       onCreateNew={createRobot}

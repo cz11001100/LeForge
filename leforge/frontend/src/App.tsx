@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/contexts/ThemeContext";
@@ -12,6 +13,7 @@ import Training from "@/pages/Training";
 import Inference from "@/pages/Inference";
 import Upload from "@/pages/Upload";
 import GravityComp from "@/pages/GravityComp";
+import { getWorldMode } from "@/lib/worldMode";
 
 import NotFound from "@/pages/NotFound";
 import SingleTabGuard from "@/components/SingleTabGuard";
@@ -25,6 +27,11 @@ import { HfAuthProvider } from "./contexts/HfAuthContext";
 const queryClient = new QueryClient();
 
 function App() {
+  // Deep links / full reloads: pick the board wallpaper before Landing mounts.
+  useEffect(() => {
+    document.documentElement.dataset.board = getWorldMode();
+  }, []);
+
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>

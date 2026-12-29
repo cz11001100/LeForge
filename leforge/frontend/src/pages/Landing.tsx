@@ -65,6 +65,7 @@ const Landing = () => {
     selectedName,
     selectedRecord,
     availableNames,
+    records: robotRecords,
     isLoading: isLoadingRobots,
     selectRobot,
     createRobot,
@@ -78,6 +79,10 @@ const Landing = () => {
     setWorldMode(mode);
     saveWorldMode(mode);
   }, []);
+  // SIM board swaps the page wallpaper (WALL·E) via html[data-board="sim"].
+  useEffect(() => {
+    document.documentElement.dataset.board = worldMode;
+  }, [worldMode]);
   // SIM and REAL data never mix: SIM sees only `local/` recordings, REAL the rest.
   const boardDatasets = useMemo(
     () => datasets.filter((d) => datasetMatchesBoard(d.repo_id, worldMode)),
@@ -468,6 +473,7 @@ const Landing = () => {
               selectedName={selectedName}
               selectedRecord={selectedRecord}
               availableNames={availableNames}
+              records={robotRecords}
               isLoading={isLoadingRobots}
               selectRobot={selectRobot}
               createRobot={createRobot}

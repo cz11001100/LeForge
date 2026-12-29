@@ -127,6 +127,36 @@ def test_import_model_validation(tmp_lerobot_home, client: TestClient) -> None:
     assert other.json()["model"]["kind"] == "other"
 
 
+ARM_URDF = b"""<robot name="arm">
+  <joint name="base_fixed" type="fixed"/>
+  <joint name="shoulder_pan" type="revolute"/>
+  <joint name="shoulder_lift" type="continuous"/>
+</robot>
+"""
+
+
+def test_serial_motors_derived_from_urdf(tmp_lerobot_home, client: TestClient) -> None:
+    manifest = _manifest(id="urdf_arm", name="URDF Arm")
+    manifest.pop("motors")
+    res = client.post(
+        "/robot-models/import",
+        data={"manifest": json.dumps(manifest)},
+        files=[("urdf", ("urdf_arm.urdf", ARM_URDF, "application/xml"))],
+    )
+    assert res.status_code == 200, res.text
+    motors = res.json()["model"]["motors"]
+    assert [m["name"] for m in motors] == ["shoulder_pan", "shoulder_lift"]
+    assert [m["id"] for m in motors] == [1, 2]
+
+    # Broken XML with <robot in it cannot derive joints.
+    broken = client.post(
+        "/robot-models/import",
+        data={"manifest": json.dumps({**manifest, "id": "broken_arm"})},
+        files=[("urdf", ("broken.urdf", b"<robot name='x'><joint", "application/xml"))],
+    )
+    assert broken.status_code == 400
+
+
 def test_robot_record_model_update_and_clean(tmp_lerobot_home, monkeypatch) -> None:
     from leforge.utils import config as cfg
 

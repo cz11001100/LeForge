@@ -2950,8 +2950,10 @@ async def import_robot_model(request: Request):
 
     Multipart form fields:
       - ``manifest``: JSON text or an uploaded ``model.json`` file with
-        ``{id, name, kind: "serial"|"ethernet", motors?: [{name,id,model?}],
-        calibration_targets?: {teleop?, robot?}, description?}``
+        ``{id, name, kind: "serial"|"ethernet"|"other",
+        motors?: [{name,id,model?}], calibration_targets?: {teleop?, robot?},
+        description?}``. For ``serial`` models ``motors`` may be omitted when
+        a URDF is uploaded — movable URDF joints become the motor table (ids 1..N).
       - ``urdf``: optional ``.urdf`` file
       - ``meshes``: optional repeated ``.stl``/``.dae``/``.obj``/``.ply`` files
     """

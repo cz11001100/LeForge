@@ -20,7 +20,8 @@ A *model* describes an arm family (SO-101, QKM MS6MT, a user's own arm):
 - ``kind``: ``serial`` (Feetech servo bus behind a USB-TTL adapter, calibrated
   on the calibration page), ``ethernet`` (SDK / control-cabinet arm, e.g. MS6MT)
   or ``other`` (anything else: CAN, ROS2, ... — metadata only, no web calib).
-- ``motors``: serial arms only — joint name → servo id list.
+- ``motors``: serial arms only — joint name → servo id list. When omitted and
+  a URDF is uploaded, the movable URDF joints fill this table (ids 1..N).
 - ``calibration_targets``: optional per-joint range targets used to tick the
   "range complete" indicator on the calibration page.
 - ``urdf`` / ``meshes``: optional 3D assets for the viewer.
@@ -35,6 +36,7 @@ import json
 import os
 import re
 import shutil
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -137,9 +139,25 @@ def _clean_rel_name(filename: str | None) -> str:
     return name
 
 
+def urdf_joint_names(text: str) -> list[str]:
+    """Movable joint names of a URDF, in document order."""
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ValueError(f"URDF 不是合法的 XML: {exc}") from exc
+    names: list[str] = []
+    for joint in root.iter("joint"):
+        if (joint.get("type") or "").strip().lower() == "fixed":
+            continue
+        name = (joint.get("name") or "").strip()
+        if name:
+            names.append(name)
+    return names
+
+
 def _validate_motors(motors: Any) -> list[dict[str, Any]]:
     if not isinstance(motors, list) or not motors:
-        raise ValueError("串口机型必须提供 motors：关节名与舵机 ID 列表")
+        raise ValueError("串口机型需要 URDF（自动识别关节）或提供 motors 关节电机表")
     out: list[dict[str, Any]] = []
     names: set[str] = set()
     ids: set[int] = set()
@@ -210,19 +228,14 @@ def import_model(
 
     kind = str(manifest.get("kind", "serial")).strip()
     if kind not in _MODEL_KINDS:
-        raise ValueError("kind 只能是 serial（串口舵机）或 ethernet（以太网 SDK）")
-
-    motors_raw = manifest.get("motors")
-    if kind == "serial":
-        motors = _validate_motors(motors_raw)
-    else:
-        motors = []  # ethernet models carry no bus motor table
+        raise ValueError("kind 只能是 serial（USB TTL 串口）、ethernet（以太网 SDK）或 other（其他连接）")
 
     targets = _validate_targets(manifest.get("calibration_targets"))
 
     saved_urdf: str | None = None
     saved_meshes: list[str] = []
     files: dict[str, bytes] = {}
+    urdf_text: str | None = None
 
     if urdf_bytes is not None:
         urdf_clean = _clean_rel_name(urdf_name)
@@ -230,11 +243,19 @@ def import_model(
             raise ValueError("URDF 文件必须使用 .urdf 后缀")
         if len(urdf_bytes) > _MAX_URDF_BYTES:
             raise ValueError("URDF 文件超过 5MB 上限")
-        text = urdf_bytes.decode("utf-8", "replace")
-        if "<robot" not in text:
+        urdf_text = urdf_bytes.decode("utf-8", "replace")
+        if "<robot" not in urdf_text:
             raise ValueError("URDF 内容里找不到 <robot> 根节点")
         saved_urdf = urdf_clean
         files[urdf_clean] = urdf_bytes
+
+    motors_raw = manifest.get("motors")
+    if kind == "serial":
+        if (motors_raw is None or motors_raw == []) and urdf_text is not None:
+            motors_raw = [{"name": n, "id": i + 1} for i, n in enumerate(urdf_joint_names(urdf_text))]
+        motors = _validate_motors(motors_raw)
+    else:
+        motors = []  # ethernet/other models carry no bus motor table
 
     for raw_name, content in (meshes or {}).items():
         mesh_name = _clean_rel_name(raw_name)

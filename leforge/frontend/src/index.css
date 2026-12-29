@@ -87,6 +87,14 @@
     filter: blur(2px) saturate(0.55) brightness(0.82);
   }
 
+  /* SIM board wallpaper: WALL·E still, same glass treatment so the tiles keep
+     their low-contrast dark-blue look. */
+  html[data-board="sim"] body::before {
+    background-image:
+      linear-gradient(180deg, hsl(218 30% 8% / 0.62), hsl(218 25% 5% / 0.84)),
+      url("/wallpaper-sim.webp");
+  }
+
   #root {
     position: relative;
     z-index: 1;
