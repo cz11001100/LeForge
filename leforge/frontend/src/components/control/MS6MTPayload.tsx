@@ -42,13 +42,14 @@ type Entry = {
 };
 type Notice = { kind: "info" | "ok" | "error"; text: string };
 
-export default function MS6MTPayload({ connected, jogBlocked, sendCommand, listener, movePose, poseMoving }: {
+export default function MS6MTPayload({ connected, jogBlocked, sendCommand, listener, movePose, poseMoving, stopMove }: {
   connected: boolean;
   jogBlocked: boolean;
   sendCommand: (cmd: Record<string, unknown>) => boolean;
   listener: React.MutableRefObject<((data: any) => void) | null>;
   movePose: (targets: number[]) => boolean;
   poseMoving: boolean;
+  stopMove: () => void;
 }) {
   const [ready, setReady] = useState(false);
   const [busyOp, setBusyOp] = useState<string | null>(null);
@@ -218,6 +219,7 @@ export default function MS6MTPayload({ connected, jogBlocked, sendCommand, liste
                 if (movePose(target)) setNotice({ kind: "info", text: "正在返回原姿态；到位后再点「采集对侧」。" });
                 else setError("无法移动：请确认已获取控制权、机械臂静止且状态正常。");
               }}>回到该姿态</Button>
+            {poseMoving && <Button variant="outline" className="h-7 px-2 text-xs" onClick={stopMove}>停止移动</Button>}
           </div>
           <p className="text-muted-foreground">{poseMoving ? "正在逐轴移动，请等待到位后再采集。" : "流程：离开一点 → 等待到位 → 回到该姿态 → 到位后点「采集对侧」，从另一侧逼近抵消静摩擦。"}</p>
         </div>}
@@ -276,6 +278,7 @@ export default function MS6MTPayload({ connected, jogBlocked, sendCommand, liste
               else setError("无法移动：请确认已获取控制权、机械臂静止且状态正常。");
             }}>移动到该姿态</Button>
         </div>)}
+        {poseMoving && <Button variant="outline" className="h-6 px-2 text-xs" onClick={stopMove}>停止移动</Button>}
         <p className="text-muted-foreground">仅基于回归矩阵信息量；点击按钮后逐轴移动，请先核对工作空间、碰撞和线缆。</p>
       </div>}
 

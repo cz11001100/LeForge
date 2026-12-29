@@ -414,6 +414,13 @@ def test_target_slows_inside_slow_band(arm):
     arm.end_hold()
 
 
+def test_target_small_move_keeps_minimum_slow_speed(arm):
+    assert arm.start_hold({"axis": 1, "direction": 1, "speed": 1, "target": 1.},
+                          threading.Event(), lambda: True) is None
+    arm.r.move_along.assert_called_once_with("J1", .5, timeout_ms=0, timeout=600)
+    arm.end_hold()
+
+
 def test_target_rejects_wrong_direction_or_bad_limits(arm):
     for target, direction in [(1., -1), (float('nan'), 1), (170., 1)]:
         with pytest.raises(Refused):

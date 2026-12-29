@@ -222,6 +222,14 @@ export default function MS6MTJog({ name }: { name: string }) {
       hold.current = { id, timer, axis, target, pose: true };
       setPoseMoving(true);
       setPoseMessage(`正在移动 J${axis} → ${target.toFixed(2)}°（第 ${plan.next}/6 轴，速度 ${poseSpeed}%）`);
+      const startPose = current;
+      window.setTimeout(() => {
+        if (hold.current?.id !== id) return;
+        const now = stateRef.current;
+        if (now && now.moving !== 2 && Math.abs(now.pose[axis - 1] - startPose) <= 0.05) {
+          stopPoseMove("移动未启动或长时间无进展，已停止，请核对后重试。");
+        }
+      }, 4000);
       return;
     }
     poseMove.current = null;
@@ -882,7 +890,7 @@ export default function MS6MTJog({ name }: { name: string }) {
               <Card className="shrink-0 border-border/60 bg-card/65 text-foreground">
                 <CardContent className="px-2 pb-2 pt-2 space-y-1">
                   <MS6MTFeedbackCapture name={name} disabled={!!ref.current} onActiveChange={setFeedbackActive} />
-                  <MS6MTPayload connected={!!state && !jaw} jogBlocked={busy || !!pending || poseMoving || state?.moving === 2} sendCommand={sendPayload} listener={payloadListener} movePose={movePose} poseMoving={poseMoving} />
+                  <MS6MTPayload connected={!!state && !jaw} jogBlocked={busy || !!pending || poseMoving || state?.moving === 2} sendCommand={sendPayload} listener={payloadListener} movePose={movePose} poseMoving={poseMoving} stopMove={() => stopPoseMove("已停止绝对关节移动，请核对实际角度。")} />
                   <details className="border-t border-border/60 pt-2 space-y-2">
                     <summary className="text-sm font-semibold cursor-pointer">拖动示教 · 参数核查</summary>
                     <p className="text-xs text-muted-foreground">只读取厂家控制模式、安装姿态和负载；不会开启拖动或修改控制柜参数。请核对地面安装姿态和当前 PGIA 夹爪负载，具体拖动条件须由厂家确认。</p>

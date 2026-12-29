@@ -24,6 +24,7 @@ from lerobot.robots.ms6mt.robot import checked
 HOLD_LEASE = 0.8
 SLOW_BAND_DEG = 4.0
 SLOW_FACTOR = 0.05
+MIN_SLOW_SPEED = 0.5
 STOP_LEAD_S = 0.12
 # Allow space to stop before approaching the controller limit. Controller
 # limits and the physical emergency stop remain the primary safeguards.
@@ -318,7 +319,7 @@ class LinuxManual(Manual):
                     self.message = "已接近目标，请核对实际角度。"
                     return "target"
                 if remaining < SLOW_BAND_DEG:
-                    speed_now = speed * SLOW_FACTOR
+                    speed_now = min(speed, max(speed * SLOW_FACTOR, MIN_SLOW_SPEED))
                     slow = True
             logger.info("MS6MT Jog: sending axis=%s direction=%s speed=%s", jog_axis, direction, speed_now)
             checked(r.move_along(jog_axis, float(direction * speed_now), timeout_ms=0, timeout=600))
@@ -366,7 +367,7 @@ class LinuxManual(Manual):
             if remaining < SLOW_BAND_DEG:
                 hold["slow"] = True
         if hold["slow"]:
-            speed_now = hold["speed"] * SLOW_FACTOR
+            speed_now = min(hold["speed"], max(hold["speed"] * SLOW_FACTOR, MIN_SLOW_SPEED))
         signed = hold["direction"] * speed_now
         # The controller rejects repeating the same move_along (-5252); keep
         # the timeout_ms=0 jog running and only resend when speed changes.
