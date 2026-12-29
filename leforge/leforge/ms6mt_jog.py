@@ -370,6 +370,21 @@ async def _commands(ws, arm, twin=None):
         await asyncio.gather(reader,return_exceptions=True)
 
 
+@router.get("/ms6mt-jog-platform")
+def jog_platform():
+    return {"platform": "linux" if sys.platform == "linux" else "windows" if sys.platform == "win32" else "unsupported"}
+
+
+def jog_implementation():
+    if sys.platform == "linux":
+        from .ms6mt_jog_linux import LinuxManual, commands
+        return LinuxManual, commands
+    if sys.platform == "win32":
+        from .ms6mt_jog_windows import Manual as WindowsManual, _commands
+        return WindowsManual, _commands
+    raise Refused("当前系统不支持 MS6MT 点动。")
+
+
 @router.websocket("/ws/ms6mt-jog/{name}")
 async def session(ws: WebSocket, name: str):
     from .utils.config import get_robot_record, is_valid_robot_name
@@ -390,13 +405,9 @@ async def session(ws: WebSocket, name: str):
             raise Refused("请重新连接。")
         twin = await run_in_threadpool(Twin) if mode == "read-twin" else None
         await run_in_threadpool(panel.start,{"mode":"read"})
-        if sys.platform == "linux":
-            from .ms6mt_jog_linux import LinuxManual, commands as linux_commands
-            arm = await run_in_threadpool(LinuxManual, panel)
-            await linux_commands(ws, arm, twin)
-        else:
-            arm = await run_in_threadpool(Manual, panel)
-            await _commands(ws, arm, twin)
+        implementation, commands = jog_implementation()
+        arm = await run_in_threadpool(implementation, panel)
+        await commands(ws, arm, twin)
     except WebSocketDisconnect:
         pass
     except Exception as exc:
