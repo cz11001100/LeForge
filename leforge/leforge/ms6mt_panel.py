@@ -34,6 +34,8 @@ def friendly(exc):
     s = str(exc)
     if "-20039" in s:
         return "Pallas -20039 指令超时。检查 192.168.10.200 网线、控制柜地址及本机网卡路由。"
+    if "-560" in s:
+        return "控制柜提示未绑定机器人（-560）。点动或回零时会自动绑定，请刷新后重试；若仍失败请检查连接状态。"
     if "-138" in s:
         return "控制权被占用。请先核对示教器或其他软件的连接。"
     return s[:400] or type(exc).__name__

@@ -13,16 +13,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Card, CardHeader, CardContent, CardTitle } from "@/components/ui/card";
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  DialogHeader,
-  DialogDescription,
-  DialogFooter,
-} from "@/components/ui/dialog";
 
 type Status = {
   bodies: number[][];
@@ -37,21 +28,44 @@ type Status = {
   limits: [number, number][];
   alarms: string[];
   blocks: string[];
+  hold_supported?: boolean;
+  hold_protocol?: number;
+  on_blocks?: string[];
+  home_blocks?: string[];
   owned: boolean;
   enabled: boolean;
   sampled: number;
   message: string;
 };
 type Request = {
+  hold?: boolean;
+  hold_id?: string;
   op: string;
   axis?: number;
   delta?: number;
+  direction?: number;
   speed?: number;
   phrase?: string;
   token?: string;
 };
-type Pending = Request & { pose: number[]; token: string };
 const degrees = (n: number) => n.toFixed(3) + "°";
+const supportsHold = (s: Status) => s.hold_supported === true && s.hold_protocol === 3;
+const UI_VERSION = "home-ui-5 · 2026-12-29";
+
+type Hold = {
+  id: number;
+  button: HTMLButtonElement;
+  cmd: Request;
+  started: number;
+  phase: "prepare" | "check" | "feedback";
+};
+
+function stillHeld(h: Hold | null, request: Request, phase: Hold["phase"]) {
+  return h && h.phase === phase &&
+    h.button.isConnected && h.button.hasPointerCapture(h.id) &&
+    document.hasFocus() && !document.hidden && request.hold_id === h.cmd.hold_id &&
+    request.axis === h.cmd.axis && request.direction === h.cmd.direction && request.speed === h.cmd.speed;
+}
 
 export default function MS6MTJog({ name }: { name: string }) {
   const navigate = useNavigate();
@@ -61,20 +75,45 @@ export default function MS6MTJog({ name }: { name: string }) {
   const ref = useRef<WebSocket | null>(null);
   const [state, setState] = useState<Status | null>(null);
   const [phase, setPhase] = useState("未连接");
-  const [busy, setBusy] = useState(false);
-  const [pending, setPending] = useState<Pending | null>(null);
+  const [waiting, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [phrase, setPhrase] = useState("");
   const [step, setStep] = useState(0.1);
   const [speed, setSpeed] = useState(1);
-  const [confirmText, setConfirmText] = useState("");
+  const [repeat, setRepeat] = useState(false);
+  const increment = repeat ? 5 : step; // direction clearance only in continuous mode
+  const [pressed, setPressed] = useState(0);
+  const [progress, setProgress] = useState("");
+  const busy = waiting || pressed !== 0;
+  const held = useRef<Hold | null>(null);
+  function releaseHold(source?: Event | string) {
+    const h = held.current;
+    if (!h) return;
+    held.current = null;
+    const reason = typeof source === "string" ? source : source?.type ?? "cancel";
+    const label = ({ pointerup: "已松开", pointercancel: "指针操作取消", blur: "窗口失焦",
+      leave: "指针移出按钮", capture: "失去指针捕获",
+      proof: "按住状态未通过复核", stale: "状态更新超时" } as Record<string,string>)[reason];
+    setProgress(label || "长按结束，请核对关节反馈。");
+    setPressed(0);
+    if (ref.current?.readyState === WebSocket.OPEN)
+      ref.current.send(JSON.stringify({ op: "hold-end", reason,
+        elapsed: Math.round(performance.now() - h.started) }));
+  }
+  const powerTarget = useRef<"on" | "off" | null>(null);
+  const powerStage = useRef<
+    "wait-connect" | "claim" | "on" | "off" | "confirm" | null
+  >(null);
+  const claimBlocked = useRef(false);
   const ending = useRef(false);
   const lock = useRef(false);
   const end = (op = "close") => {
+    releaseHold();
     const ws = ref.current;
     if (!ws || ending.current) return;
     ending.current = true;
-    setPending(null);
+    powerStage.current = null;
+    powerTarget.current = null;
+    claimBlocked.current = false;
     setPhase("正在断开…");
     setState(null);
     setBusy(true);
@@ -82,6 +121,9 @@ export default function MS6MTJog({ name }: { name: string }) {
     else ws.close();
   };
   useEffect(() => {
+    window.addEventListener("blur", releaseHold);
+    window.addEventListener("pointerup", releaseHold, true);
+    window.addEventListener("pointercancel", releaseHold, true);
     const leave = () => end("stop");
     const hidden = () => {
       if (document.hidden) leave();
@@ -93,6 +135,10 @@ export default function MS6MTJog({ name }: { name: string }) {
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("keydown", key, true);
     return () => {
+      window.removeEventListener("blur", releaseHold);
+      window.removeEventListener("pointerup", releaseHold, true);
+      window.removeEventListener("pointercancel", releaseHold, true);
+      releaseHold();
       window.removeEventListener("pagehide", leave);
       document.removeEventListener("visibilitychange", hidden);
       window.removeEventListener("keydown", key, true);
@@ -101,18 +147,11 @@ export default function MS6MTJog({ name }: { name: string }) {
       ws?.close();
     };
   }, []);
-  useEffect(() => {
-    if (!pending) return;
-    const timer = setTimeout(() => {
-      setPending(null);
-      setError("确认已过期，请重新选择。");
-    }, 7500);
-    return () => clearTimeout(timer);
-  }, [pending]);
   function connect() {
     if (ref.current) return;
     ending.current = false;
     lock.current = false;
+    claimBlocked.current = false;
     setError("");
     setBusy(true);
     setPhase("连接中…");
@@ -144,11 +183,10 @@ export default function MS6MTJog({ name }: { name: string }) {
     const finish = (message: string) => {
       clearInterval(timer);
       if (ref.current !== ws) return;
+      releaseHold();
       ref.current = null;
       ws.close();
       setState(null);
-      setPhrase("");
-      setPending(null);
       setBusy(false);
       setPhase(message ? "连接异常" : "已断开");
       setError(message);
@@ -165,6 +203,34 @@ export default function MS6MTJog({ name }: { name: string }) {
         return;
       }
       if (ending.current) return;
+      if (data.hold_check) {
+        // A separate reply inside the current command. Do not unlock or queue
+        // another step while the SDK is waiting for this single-use proof.
+        const h = held.current;
+        const check = data.hold_check;
+        if (check.live && check.sample) {
+          const sample = check.sample as Status;
+          if (!Array.isArray(sample.pose) || sample.pose.length !== 6 || !sample.pose.every(Number.isFinite) ||
+              !Array.isArray(sample.bodies) || sample.bodies.length !== 7 ||
+              !sample.bodies.every(b => Array.isArray(b) && b.length === 7 && b.every(Number.isFinite)) ||
+              !Number.isFinite(sample.sampled) || Math.abs(Date.now()-sample.sampled*1000) > 300) {
+            releaseHold("stale");
+            return;
+          }
+          sampled = sample.sampled*1000;
+          setState(sample);
+        }
+        if (h && lock.current && stillHeld(h, check, check.live ? "feedback" : "check") &&
+            typeof check.nonce === "string" && check.nonce && ws.readyState === WebSocket.OPEN &&
+            !ws.bufferedAmount && sampled && Math.abs(Date.now() - sampled) <= 2500) {
+          h.phase = "feedback";
+          setProgress(check.live ? "持续按住 · 松开停止" : "正在确认连续 Jog");
+          ws.send(JSON.stringify({ op: "hold-proof", nonce: check.nonce }));
+        } else {
+          releaseHold("proof");
+        }
+        return;
+      }
       if (data.state || jaw) {
         const s: Status = jaw ? {
           pose: data.pose?.slice(0, 6), gap: data.pose?.[6], bodies: data.bodies,
@@ -187,14 +253,59 @@ export default function MS6MTJog({ name }: { name: string }) {
         setPhase(jaw ? "夹爪监测 · 只读" : s.owned ? "已获取控制权" : "已连接 · 只读");
         if (jaw && ws.readyState === WebSocket.OPEN) ws.send("next");
         if (!lock.current) setBusy(false);
+        const h = held.current;
+        if (h) {
+          if (!supportsHold(s) || !s.owned || !s.enabled || s.blocks.length ||
+              s.power !== 1 || s.home !== 1)
+            releaseHold();
+          return;
+        }
+        if (powerStage.current === "wait-connect") {
+          const target = powerTarget.current;
+          powerStage.current = s.owned ? target : "claim";
+          if (s.owned && target) send({ op: target });
+          else send({ op: "claim", phrase: "MS6MT" });
+        } else if (!jaw && !s.owned && powerStage.current === null && !claimBlocked.current) {
+          powerStage.current = "claim";
+          send({ op: "claim", phrase: "MS6MT" });
+        }
       }
       if (data.ack) {
         lock.current = false;
         setBusy(false);
         setError(data.warning || "");
-        setConfirmText("");
-        setPending(data.confirm || null);
-        if (!data.confirm) setPhrase("");
+        const stage = powerStage.current;
+        if (data.warning) releaseHold();
+        if (data.confirm?.hold) {
+          const h = held.current;
+          if (!data.warning && h && data.confirm.token && stillHeld(h, data.confirm, "prepare")) {
+            h.phase = "check";
+            setProgress("控制柜正在准备点动");
+            send({ op: "confirm", token: data.confirm.token });
+          } else {
+            releaseHold();
+            send({ op: "cancel" });
+          }
+          return;
+        }
+        if (held.current && !data.confirm) releaseHold("complete");
+        if (data.warning) {
+          if (stage === "claim") claimBlocked.current = true;
+          powerStage.current = null;
+          powerTarget.current = null;
+        } else if (stage === "claim") {
+          const target = powerTarget.current;
+          powerStage.current = target;
+          if (target) send({ op: target });
+        } else if ((stage === "on" || stage === "off") && data.confirm?.token) {
+          powerStage.current = "confirm";
+          send({ op: "confirm", token: data.confirm.token });
+        } else if (stage === "confirm") {
+          powerStage.current = null;
+          powerTarget.current = null;
+        } else if (data.confirm?.token) {
+          send({ op: "confirm", token: data.confirm.token });
+        }
       }
     };
     ws.onclose = () => finish("未收到释放确认，请核对控制柜状态。");
@@ -212,29 +323,46 @@ export default function MS6MTJog({ name }: { name: string }) {
     lock.current = true;
     setBusy(true);
     setError("");
-    setPending(null);
-    setConfirmText("");
     ws.send(JSON.stringify(cmd));
   }
-  const ready =
-    state?.owned && state.enabled && !busy && !pending && !state.blocks.length;
-  const canJog = ready && state?.power === 1 && state.home === 1;
-  const preview =
-    pending?.op === "step" && pending.axis && pending.delta
-      ? "J" +
-        pending.axis +
-        "　" +
-        degrees(pending.pose[pending.axis - 1]) +
-        " → " +
-        degrees(pending.pose[pending.axis - 1] + pending.delta) +
-        "　速度 " +
-        pending.speed +
-        "%"
-      : pending?.op === "on"
-        ? "伺服上电"
-        : "伺服下电";
-  const confirmLabel =
-    pending?.op === "step" ? "点动" : pending?.op === "on" ? "上电" : "下电";
+  function beginPower(target: "on" | "off") {
+    if (monitor.current || jaw) return;
+    claimBlocked.current = false;
+    powerTarget.current = target;
+    if (!ref.current) {
+      powerStage.current = "wait-connect";
+      connect();
+      return;
+    }
+    const owned = state?.owned;
+    powerStage.current = owned ? target : "claim";
+    send(owned ? { op: target } : { op: "claim", phrase: "MS6MT" });
+  }
+  const authorized = state?.owned && state.enabled && !busy;
+  const ready = authorized && !state.blocks.length;
+  const canJog = ready && state?.power === 1 && state.home === 1 &&
+    (!repeat || supportsHold(state));
+  const holdHint = !repeat ? "" :
+    jaw ? "夹爪监测为只读，请使用关节控制连接。" :
+    !state ? "已选长按，等待连接机械臂。" :
+    !supportsHold(state) ? "当前服务不支持长按复核，请核对后端版本。" :
+    !state.enabled ? "当前服务未开放点动权限。" :
+    !state.owned ? "尚未取得控制权。" :
+    state.blocks.length ? state.blocks.join("；") :
+    state.power !== 1 ? "伺服未上电，关节按钮已锁定。" :
+    state.home !== 1 ? "尚未确认回零，关节按钮已锁定。" : "";
+  const homeBlocked = !state ? "请先连接并读取状态。" :
+    jaw ? "夹爪监测模式不可回零。" :
+    busy ? "正在执行操作，请等待。" :
+    !state.enabled ? "当前服务未开放点动权限。" :
+    !state.owned ? "尚未取得控制权。" :
+    state.power !== 1 ? "回零需要先上电。" :
+    state.home === 2 ? "正在回零中。" :
+    state.moving === 2 ? "机械臂运动中，暂不能回零。" :
+    (state.home_blocks ?? state.blocks).join("；");
+  const homeNote = homeBlocked ? `回零不可用：${homeBlocked}` :
+    state?.home === 1 ? "当前已是已回零；再次点击会重新执行 set_home，编码器机型不会移动机械臂。" :
+    "回零可点击，点击后再确认。";
   return (
     <div className="min-h-screen bg-sky-50 flex items-start lg:items-center justify-center p-2 sm:p-4">
       <main className="w-full flex lg:h-[95vh]">
@@ -250,6 +378,9 @@ export default function MS6MTJog({ name }: { name: string }) {
           >
             {phase}
           </span>
+          <span className="rounded-md border border-slate-300 px-2 py-1 text-[10px] text-slate-500">
+            {UI_VERSION}
+          </span>
           <Button
             className="ml-auto text-xs bg-red-700 hover:bg-red-800 text-white"
             disabled={!ref.current}
@@ -261,7 +392,7 @@ export default function MS6MTJog({ name }: { name: string }) {
           </>}
           rightSlot={
             <aside className="flex flex-col gap-3 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
-        {error && (
+        {error && !repeat && (
           <div role="alert" className="rounded-md border border-red-500 p-3">
             {error}
           </div>
@@ -281,7 +412,7 @@ export default function MS6MTJog({ name }: { name: string }) {
               </label>
               <p className="text-xs text-slate-600">{jaw
                 ? "连接时临时获取控制权，仅监测，断开释放。点动不可用。"
-                : "连接仅读取 J1–J6，不申请控制权，不上电。未读取夹指时隐藏指尖。"}</p>
+                : "连接时读取状态并尝试获取控制权，不自动上电。点击上电时，如处于自动模式，会先请求切换到手动模式。"}</p>
               <Button
                 className="w-full bg-blue-600 hover:bg-blue-700 text-white rounded-full py-6 text-lg"
                 onClick={() => (ref.current ? end() : connect())}
@@ -328,7 +459,13 @@ export default function MS6MTJog({ name }: { name: string }) {
                   本次服务仅开放只读连接。获取控制权、上下电及点动已锁定。
                 </p>
               )}
-              {state?.blocks.map((v) => (
+              {state?.mode === 1 && (
+                <p className="text-sm">
+                  自动模式：点动需手动模式；确认上电时会先自动切换到手动模式
+                  {state.safety[4] === 1 ? "（AutoOn 已确认）" : ""}
+                </p>
+              )}
+              {Array.from(new Set([...(state?.blocks ?? []), ...(state?.power === 0 ? state.on_blocks ?? [] : [])])).map((v) => (
                 <p key={v} className="text-sm">
                   {v}
                 </p>
@@ -336,50 +473,60 @@ export default function MS6MTJog({ name }: { name: string }) {
               {state?.message && (
                 <p className="text-sm font-semibold">{state.message}</p>
               )}
-              <details className="border-t border-sky-200 pt-2">
-              <summary className="text-sm cursor-pointer">控制权与伺服电源{!state?.enabled ? " · 已锁定" : ""}</summary>
+              <details open className="border-t border-sky-200 pt-2">
+              <summary className="text-sm cursor-pointer">伺服电源{!state?.enabled ? " · 已锁定" : ""}</summary>
               <div className="space-y-2 pt-2">
-              {state?.enabled && !state.owned && (
-                <Input
-                  aria-label="控制权确认"
-                  value={phrase}
-                  onChange={(e) => setPhrase(e.target.value)}
-                  placeholder="现场确认后输入 MS6MT"
-                />
-              )}
-              <Button
-                variant="outline"
-                className="w-full"
-                disabled={
-                  !state?.enabled ||
-                  busy ||
-                  (!state.owned && phrase !== "MS6MT")
-                }
-                onClick={() =>
-                  send(
-                    state?.owned ? { op: "release" } : { op: "claim", phrase },
-                  )
-                }
-              >
-                {state?.owned ? "释放控制权" : "获取控制权"}
-              </Button>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <Button
                   variant="outline"
-                  disabled={!ready || state?.power !== 0 || state?.moving !== 0}
-                  onClick={() => send({ op: "on" })}
+                  disabled={
+                    busy ||
+                    jaw ||
+                    (state
+                      ? !state.enabled ||
+                        state.on_blocks?.length !== 0 ||
+                        state.power !== 0 ||
+                        state.moving !== 0
+                      : false)
+                  }
+                  onClick={() => beginPower("on")}
                 >
                   <Power className="w-4 mr-1" />
                   上电
                 </Button>
                 <Button
                   variant="outline"
-                  disabled={!ready || state?.power !== 1}
-                  onClick={() => send({ op: "off" })}
+                  disabled={
+                    busy ||
+                    jaw ||
+                    !state ||
+                    !state.enabled ||
+                    state.power !== 1 ||
+                    state.blocks.length !== 0
+                  }
+                  onClick={() => beginPower("off")}
                 >
                   下电
                 </Button>
+                <Button
+                  variant="outline"
+                  title={homeBlocked || "回零"}
+                  onClick={() => {
+                    if (homeBlocked) {
+                      setError(`回零不可用：${homeBlocked}`);
+                      setProgress(`回零不可用：${homeBlocked}`);
+                      return;
+                    }
+                    setError("");
+                    send({ op: "home" });
+                  }}
+                >
+                  {state?.home === 1 ? "重新回零" : "回零"}
+                </Button>
               </div>
+              <p className="text-xs text-slate-600">
+                {homeNote}
+              </p>
               </div>
               </details>
             </CardContent>
@@ -391,13 +538,25 @@ export default function MS6MTJog({ name }: { name: string }) {
               </CardTitle>
             </CardHeader>
             <CardContent className="px-4 pb-4 space-y-5">
-              <div className="grid grid-cols-2 gap-4">
-                <label className="text-sm">
+              <label className="flex items-center gap-2 text-sm cursor-pointer">
+                <input type="checkbox" disabled={pressed !== 0}
+                  checked={repeat} onChange={e => setRepeat(e.target.checked)} />
+                连续 Jog · 按住移动，松开停止
+              </label>
+              {repeat && (
+                <div role="status" className={`h-16 overflow-y-auto text-sm ${error ? "text-red-600" : "text-slate-700"}`}>
+                  {error || holdHint || (pressed
+                    ? `J${Math.abs(pressed)} ${pressed > 0 ? "+" : "−"} · ${progress}`
+                    : progress || "等待按住关节方向键")}
+                </div>
+              )}
+              <div className={repeat ? "grid gap-4" : "grid grid-cols-2 gap-4"}>
+                {!repeat && <label className="text-sm">
                   单步角度
                   <select
                     className="block mt-2 bg-transparent border border-sky-300 rounded-md p-2 w-full"
-                    disabled={busy}
-                    value={step}
+                    disabled={busy || repeat}
+                    value={increment}
                     onChange={(e) => setStep(Number(e.target.value))}
                   >
                     {[0.1, 0.2, 0.5].map((v) => (
@@ -406,7 +565,7 @@ export default function MS6MTJog({ name }: { name: string }) {
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
                 <label className="text-sm">
                   点动速度
                   <select
@@ -432,14 +591,37 @@ export default function MS6MTJog({ name }: { name: string }) {
                       variant="outline"
                       size="icon"
                       aria-label={"J" + (i + 1) + (dir > 0 ? " 增加" : " 减少")}
+                      style={{ touchAction: "none", userSelect: "none" }}
+                      className={pressed === dir * (i+1) ? "bg-teal-700 text-white" : ""}
+                      onContextMenu={e => e.preventDefault()}
+                      onPointerDown={e => {
+                        if (!repeat || !state || !supportsHold(state) || !canJog || lock.current ||
+                            held.current || e.button !== 0 || !e.isPrimary || !document.hasFocus()) return;
+                        e.preventDefault();
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        const cmd = { op: "continuous", hold: true, hold_id: crypto.randomUUID(),
+                          axis: i+1, direction: dir, speed };
+                        held.current = { id: e.pointerId, button: e.currentTarget, cmd, phase: "prepare",
+                          started: performance.now() };
+                        setPressed(dir * (i+1));
+                        setProgress("已请求点动，等待后端校验");
+                        send(cmd);
+                      }}
+                      onPointerMove={e => {
+                        if (held.current?.id !== e.pointerId) return;
+                        const b = e.currentTarget.getBoundingClientRect();
+                        if (!(e.buttons & 1) || e.clientX < b.left || e.clientX > b.right ||
+                            e.clientY < b.top || e.clientY > b.bottom) releaseHold("leave");
+                      }}
+                      onLostPointerCapture={() => releaseHold("capture")}
                       disabled={
-                        !canJog ||
+                        pressed ? pressed !== dir * (i+1) : !canJog ||
                         angle == null ||
                         !range ||
-                        angle + dir * step < range[0] ||
-                        angle + dir * step > range[1]
+                        angle + dir * increment < range[0] ||
+                        angle + dir * increment > range[1]
                       }
-                      onClick={() =>
+                      onClick={repeat ? undefined : () =>
                         send({
                           op: "step",
                           axis: i + 1,
@@ -474,8 +656,8 @@ export default function MS6MTJog({ name }: { name: string }) {
                 })}
               </div>
               <p className="text-sm">
-                每次仅发送一次寸动，需单独确认。限位取控制柜与 ±180°
-                的交集并向内保留 0.2°。不自动回零、清报警或操作夹爪。
+                {repeat ? "按住 ± 连续移动，移出按钮或失焦也会请求停止。停止有延迟，电脑或网络故障时控制柜超时最长 10 分钟。距行程边界不足 5° 时禁止继续靠近。" : "每次点击发送一次寸动。"}限位取控制柜与 ±180°
+                的交集并向内保留 0.2°。回零需单独点击确认，不自动清报警或操作夹爪。
               </p>
               {state && (
                 <p className="text-xs">
@@ -490,43 +672,6 @@ export default function MS6MTJog({ name }: { name: string }) {
             </aside>
           }
         />
-        <Dialog
-          open={!!pending}
-          onOpenChange={(open) => {
-            if (!open && pending) send({ op: "cancel" });
-          }}
-        >
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>确认真机操作 · {name}</DialogTitle>
-              <DialogDescription>
-                192.168.10.200 · {preview}
-                。请先确认工作区及负载安全，现场急停可用。输入“{confirmLabel}
-                ”后单独确认。
-              </DialogDescription>
-            </DialogHeader>
-            <Input
-              aria-label="操作确认"
-              autoComplete="off"
-              value={confirmText}
-              onChange={(e) => setConfirmText(e.target.value)}
-            />
-            <DialogFooter>
-              <Button variant="outline" onClick={() => send({ op: "cancel" })}>
-                取消
-              </Button>
-              <Button
-                variant="destructive"
-                disabled={busy || !pending || confirmText !== confirmLabel}
-                onClick={() =>
-                  pending && send({ op: "confirm", token: pending.token })
-                }
-              >
-                确认{confirmLabel}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
       </main>
     </div>
   );
