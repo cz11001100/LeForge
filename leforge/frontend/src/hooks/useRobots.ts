@@ -6,6 +6,7 @@ import type { CameraConfig } from "@/components/recording/CameraConfiguration";
 
 export interface RobotRecord {
   model?: string;
+  teleop_type?: "leader" | "pico" | "";
   name: string;
   leader_port: string;
   follower_port: string;
@@ -139,6 +140,26 @@ export const useRobots = () => {
     [baseUrl, fetchWithHeaders, toast]
   );
 
+  const updateTeleopType = useCallback(async (name: string, type: "leader" | "pico"): Promise<boolean> => {
+    try {
+      const res = await fetchWithHeaders(`${baseUrl}/robots/${encodeURIComponent(name)}`, {
+        method: "POST", body: JSON.stringify({ teleop_type: type }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.robot) throw new Error(data.message || "机器人配置不存在");
+      if (data.robot.teleop_type !== type) throw new Error("当前后端尚未加载采集方式配置，请重启 LeForge 后重试。");
+      setRecords((prev) => {
+        const next = { ...prev, [name]: data.robot as RobotRecord };
+        recordsCache.set(baseUrl, next);
+        return next;
+      });
+      return true;
+    } catch (e) {
+      toast({ title: "保存采集方式失败", description: e instanceof Error ? e.message : String(e), variant: "destructive" });
+      return false;
+    }
+  }, [baseUrl, fetchWithHeaders, toast]);
+
   const deleteRobot = useCallback(
     async (name: string): Promise<boolean> => {
       try {
@@ -183,6 +204,7 @@ export const useRobots = () => {
     selectRobot,
     clearSelection,
     createRobot,
+    updateTeleopType,
     deleteRobot,
   };
 };

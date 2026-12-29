@@ -1,0 +1,75 @@
+ms6mt_real_driver:
+  ros__parameters:
+    # One IP per arm, in the same order as ``arms``.  Left arm is 192.168.10.120,
+    # right arm is 192.168.10.123.  Leave an entry empty to keep that arm offline.
+    controller_ips: ["192.168.10.120", "192.168.10.123"]
+    controller_port: 2094
+    robot_ids: [1, 1]
+    arms: [left, right]
+    connect_on_start: true
+    enable_motion: false
+    auto_power_on: false
+    power_off_on_shutdown: false
+    joint_state_rate: 30.0
+    force_feedback_rate: 10.0
+    force_feedback_timeout_ms: 200
+    max_joint_velocity: [1.0, 1.0, 1.0, 1.5, 1.5, 1.5]
+    joint_lower_limits: [-6.28, -6.28, -6.28, -6.28, -6.28, -6.28]
+    joint_upper_limits: [6.28, 6.28, 6.28, 6.28, 6.28, 6.28]
+    goal_tolerance: 0.01
+    settle_time: 0.5
+    # A controller MoveJ ignores ROS trajectory timestamps.  Do not permit
+    # multiple trajectory waypoints to become a sequence of PTP commands; the
+    # real path must be explicitly reviewed as one endpoint at a time.
+    # Controller-side MoveJ speed.  The real grasp replay sends one endpoint
+    # per phase, so this is the actual speed used for the approach command.
+    # Reduce it immediately if the rig shows overshoot, vibration, tracking
+    # error, or collision-protection stops.
+    movej_speed_percent: 18.0
+    movej_max_speed_percent: 18.0
+    movej_max_points_per_goal: 1
+    # ``set_speed`` is only a percentage, not a Cartesian velocity contract.
+    # Keep MoveJ/Jog interlocked until the controller-specific mapping is
+    # measured and recorded.  A zero value deliberately rejects the command.
+    max_tcp_speed_mps: 0.5
+    # The guarded TCP ceiling remains 0.25 m/s.
+    movej_certified_tcp_speed_mps: 0.25
+    # Controller-side collision stop is mandatory for every future motion.
+    # Higher values are more sensitive in the Pallas SDK.
+    collision_protection_required: true
+    collision_sensitivity: 80
+    # Controller-owned F/T impedance contact profile.
+    #
+    # The collision-checked side grasp uses gripper_tip_link +Z as its inward
+    # pad normal on BOTH arms.  The fixed tcp -> gripper_tip transform maps
+    # that normal to TCP +Y on both wrists, so the controller profile is the
+    # same +Y tool-frame axis for left and right.  Their world-frame normals
+    # are opposed by the mirrored target attitudes, not by reversing this
+    # TCP-frame vector.  Keep the first real-contact envelope deliberately
+    # bounded: 20 N target, 5 mm/s, 30 mm and 8 s.
+    force_mode_frame: 1
+    force_mode_source: 1
+    force_mode_method: 1
+    # Hybrid force/position mode keeps TCP +Y force-limited while allowing
+    # the collision-checked MoveJ lift on the remaining Cartesian axes.
+    force_mode_control_mode: 2
+    force_mode_duration_sec: 8
+    force_mode_distance_mm: 30.0
+    # A non-zero wrench selects force control on that axis.  Do not also mark
+    # it compliant via selector; the Pallas SDK gives force control priority.
+    # Pallas applies a force-axis velocity limit only when its selector is
+    # enabled.  +Y maps to the inward gripper_tip_link +Z contact normal.
+    left_force_mode_selector: [false, true, false, false, false, false]
+    right_force_mode_selector: [false, true, false, false, false, false]
+    left_force_mode_wrench: [0.0, 20.0, 0.0, 0.0, 0.0, 0.0]
+    right_force_mode_wrench: [0.0, 20.0, 0.0, 0.0, 0.0, 0.0]
+    left_force_mode_limit: [0.0, 5.0, 0.0, 0.0, 0.0, 0.0]
+    right_force_mode_limit: [0.0, 5.0, 0.0, 0.0, 0.0, 0.0]
+    # 2026-08-13 coupled right-J6 hand-eye fit, 25/25 samples.
+    # ROS/URDF joint = native Pallas joint + offset, in radians.  This
+    # correction is paired with the calibrated right-J6 camera mount in
+    # ms6mt_dual_arm.urdf.xacro.
+    left_joint_position_offsets: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    right_joint_position_offsets: [0.0, 0.013424020, 0.023736850, -0.009384230, -0.001668640, 0.0]
+    sdk_python_path: ""
+    sdk_library_path: ""

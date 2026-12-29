@@ -33,7 +33,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -101,7 +101,8 @@ class InferenceRequest(BaseModel):
     bon_target_box: list[float] | None = None  # normalized [x1,y1,x2,y2]
     bon_calibration_id: str = ""
     bon_aim_repo: str = ""  # dataset holding meta/aim_calibration.json
-    backend: str = ROBOT_BACKEND_HARDWARE
+    backend: Literal["hardware", "sim", "ms6mt"] = ROBOT_BACKEND_HARDWARE
+    robot_model: Literal["so101"] = "so101"  # Legacy API serves only SO-101.
     sim_env: str = ""
     sim_task_id: int | None = None
     sim_task: str = ""  # scene instruction, e.g. "grasp the blue ball"

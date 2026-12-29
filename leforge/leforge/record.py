@@ -19,7 +19,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -125,7 +125,8 @@ class RecordingRequest(BaseModel):
     test_mode: bool = False  # Skip robot connection for testing
     ema_alpha: float | None = None  # EMA low-pass filter for jitter reduction
     teleop_mode: str = "leader"  # "leader" or "keyboard_ee"
-    backend: str = ROBOT_BACKEND_HARDWARE  # "hardware" or "sim"
+    backend: Literal["hardware", "sim", "ms6mt"] = ROBOT_BACKEND_HARDWARE
+    robot_model: Literal["so101"] = "so101"  # Legacy API serves only SO-101.
     sim_env: str = ""
     sim_task_id: int | None = None
     sim_task: str = ""

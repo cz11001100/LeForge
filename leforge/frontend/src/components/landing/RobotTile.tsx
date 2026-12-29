@@ -1,3 +1,4 @@
+import { realRobotWorkflow } from "@/lib/robotWorkflows";
 import React, { useState } from "react";
 import { Bot, Scale, Settings, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,6 +22,7 @@ interface RobotTileProps {
   robot: RobotRecord | null;
   selectedName: string | null;
   availableNames: string[];
+  records: Record<string, RobotRecord>;
   isLoading: boolean;
   onSelect: (name: string) => void;
   onCreateNew: (name: string, model?: string) => Promise<boolean>;
@@ -34,6 +36,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
   robot,
   selectedName,
   availableNames,
+  records,
   isLoading,
   onSelect,
   onCreateNew,
@@ -43,7 +46,8 @@ const RobotTile: React.FC<RobotTileProps> = ({
   onDelete,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const teleopDisabled = !robot || (robot.model !== "ms6mt" && !robot.is_clean);
+  const teleopSupported = realRobotWorkflow(robot?.model) !== "unsupported";
+  const teleopDisabled = !teleopSupported || (robot?.model === "so101" && !robot.is_clean);
 
   return (
     <div className="forge-tile flex flex-col gap-2 relative">
@@ -53,7 +57,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
         </span>
         <h3 className="font-semibold text-lg tracking-tight text-left whitespace-nowrap min-[1800px]:text-[15px]">机器人 Robot</h3>
         <div className="ml-auto flex items-center gap-1 min-w-0">
-          {robot?.model !== "ms6mt" && (
+          {robot?.model === "so101" && (
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -109,6 +113,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
           <RobotSelector
             selectedName={selectedName}
             availableNames={availableNames}
+            records={records}
             onSelect={onSelect}
             onCreateNew={onCreateNew}
             isLoading={isLoading}
@@ -131,7 +136,7 @@ const RobotTile: React.FC<RobotTileProps> = ({
               </Button>
             </TooltipTrigger>
             {teleopDisabled && (
-              <TooltipContent>Configure the robot first.</TooltipContent>
+              <TooltipContent>{teleopSupported ? "Configure the robot first." : "当前型号尚未接入遥操作。"}</TooltipContent>
             )}
           </Tooltip>
         )}

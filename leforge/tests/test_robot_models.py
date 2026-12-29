@@ -50,7 +50,10 @@ def test_builtin_models_listed(tmp_lerobot_home) -> None:
     from leforge import robot_models
 
     ids = [m["id"] for m in robot_models.list_models()]
-    assert ids[:2] == ["so101", "ms6mt"]
+    assert ids == ["so101"]
+    assert robot_models.get_model("ms6mt") is None
+    robot_models.enable_preset("ms6mt")
+    assert [m["id"] for m in robot_models.list_models()] == ["so101", "ms6mt"]
     so101 = robot_models.get_model("so101")
     assert so101 and so101["kind"] == "serial" and len(so101["motors"]) == 6
     assert robot_models.model_kind("ms6mt") == "ethernet"
@@ -161,6 +164,8 @@ def test_robot_record_model_update_and_clean(tmp_lerobot_home, monkeypatch) -> N
     from leforge.utils import config as cfg
 
     _isolate_robots(tmp_lerobot_home, monkeypatch)
+    from leforge.robot_models import enable_preset
+    enable_preset("ms6mt")
     cfg.save_robot_record("r1", {}, allow_create=True)
     assert cfg.get_robot_record("r1")["model"] == "so101"
 
@@ -177,7 +182,31 @@ def test_robot_endpoint_rejects_unknown_model(tmp_lerobot_home, monkeypatch, cli
     _isolate_robots(tmp_lerobot_home, monkeypatch)
     res = client.post("/robots/r2?create=true", json={"model": "nope"})
     assert res.status_code == 400
+    added = client.post("/robot-models/presets/ms6mt")
+    assert added.status_code == 200
     ok = client.post("/robots/r2?create=true", json={"model": "ms6mt"})
     assert ok.status_code == 200 and ok.json()["robot"]["model"] == "ms6mt"
     patched = client.post("/robots/r2", json={"model": "so101"})
     assert patched.status_code == 200 and patched.json()["robot"]["model"] == "so101"
+
+
+def test_legacy_ms6mt_record_is_available_after_upgrade(tmp_lerobot_home, monkeypatch, client):
+    from leforge.utils import config as cfg
+    _isolate_robots(tmp_lerobot_home, monkeypatch)
+    (tmp_lerobot_home / "robots" / "existing.json").write_text('{"model":"ms6mt"}')
+    ids = [model["id"] for model in client.get("/robot-models").json()["models"]]
+    assert ids == ["so101", "ms6mt"]
+    assert cfg.get_robot_record("existing")["model"] == "ms6mt"
+    assert client.get("/robot-models/ms6mt").status_code == 200
+
+
+def test_new_install_can_add_ms6mt_without_changing_so101(tmp_lerobot_home, client):
+    before = client.get("/robot-models").json()["models"]
+    assert [model["id"] for model in before] == ["so101"]
+    assert client.get("/robot-models/ms6mt").status_code == 404
+    assert client.post("/robot-models/presets/unknown").status_code == 400
+    assert client.post("/robot-models/presets/ms6mt").status_code == 200
+    after = client.get("/robot-models").json()["models"]
+    assert [model["id"] for model in after] == ["so101", "ms6mt"]
+    assert after[0] == before[0]
+    assert client.post("/robot-models/presets/ms6mt").status_code == 200

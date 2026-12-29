@@ -93,6 +93,28 @@ class MS6MTTests(unittest.TestCase):
                        self.arm.attach,self.arm.abort,self.arm.move_j,self.arm.emi_end):
             method.assert_not_called()
 
+    def test_linux_118_retries_same_session_without_login(self):
+        error = RuntimeError("controller denied EMI write")
+        error.code = -118
+        self.ctrl.connect.side_effect = [error, 0]
+        with patch("lerobot.robots.ms6mt.robot.sys.platform", "linux"), \
+             patch("lerobot.robots.ms6mt.robot.time.sleep"):
+            robot = self.robot("read")
+            self.assertEqual(robot.positions()["j1.pos"], 1.)
+        self.assertEqual(self.ctrl.connect.call_count, 2)
+        self.sdk.Controller.assert_called_once_with(auto_init=False)
+        self.ctrl.login.assert_not_called()
+        self.arm.attach.assert_not_called()
+
+    def test_windows_118_is_not_retried(self):
+        error = RuntimeError("controller denied EMI write")
+        error.code = -118
+        self.ctrl.connect.side_effect = error
+        with patch("lerobot.robots.ms6mt.robot.sys.platform", "win32"):
+            with self.assertRaises(RuntimeError):
+                self.robot("read")
+        self.ctrl.connect.assert_called_once()
+
     def test_missing_confirm_or_env(self):
         r=create_robot(backend="ms6mt",ms6mt_mode="control")
         with self.assertRaises(PermissionError):

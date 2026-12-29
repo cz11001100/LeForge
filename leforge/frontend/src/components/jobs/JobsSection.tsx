@@ -48,6 +48,7 @@ import {
   Gauge,
   HardDrive,
   HardDriveUpload,
+  Upload,
   RefreshCw,
   Search,
   Wifi,
@@ -98,7 +99,8 @@ const DatasetCard: React.FC<{
   onOpen: (repoId: string) => void;
   onScore: (repoId: string) => void;
   onDelete: (repoId: string) => void;
-}> = ({ dataset: d, hub = false, onOpen, onScore, onDelete }) => {
+  onUpload?: (repoId: string) => void;
+}> = ({ dataset: d, hub = false, onOpen, onScore, onDelete, onUpload }) => {
   // Two-step inline confirm with the same 3s auto-disarm as the job cards:
   // deleting wipes the local dataset directory, so one click is never enough.
   const [armed, setArmed] = useState(false);
@@ -198,6 +200,20 @@ const DatasetCard: React.FC<{
           >
             <Gauge className="w-4 h-4" />
           </Button>
+          {!hub && onUpload && (
+            <Button
+              size="icon"
+              onClick={(e) => {
+                e.stopPropagation();
+                onUpload(d.repo_id);
+              }}
+              className="h-8 w-8 bg-blue-600 text-white hover:bg-blue-700"
+              aria-label={`上传 ${d.repo_id} 到 Hugging Face Hub`}
+              title="上传到 Hugging Face Hub"
+            >
+              <Upload className="w-4 h-4" />
+            </Button>
+          )}
           {hub ? (
             <Button
               variant="ghost"
@@ -317,6 +333,12 @@ const JobsSection: React.FC<{ board: WorldMode }> = ({ board }) => {
     },
     [navigate],
   );
+
+  const openDatasetUpload = useCallback((repoId: string) => {
+    navigate("/upload", {
+      state: { datasetInfo: { dataset_repo_id: repoId }, openUploadConfirm: true },
+    });
+  }, [navigate]);
 
   // Local disk only — the Hub copy is left alone by design.
   const deleteLocalDataset = useCallback(
@@ -904,7 +926,7 @@ const JobsSection: React.FC<{ board: WorldMode }> = ({ board }) => {
             aria-hidden="true"
             className="h-1.5 w-1.5 rounded-[2px] bg-sky-500"
           />
-                    其他数据集 Local only ({localOnlyDatasets.length})
+                    本地数据集 Local Datasets ({localOnlyDatasets.length})
                   </CollapsibleTrigger>
                   <CollapsibleContent className="pt-3">
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 min-[1800px]:grid-cols-5 gap-4">
@@ -913,6 +935,7 @@ const JobsSection: React.FC<{ board: WorldMode }> = ({ board }) => {
                           key={d.repo_id}
                           dataset={d}
                           onOpen={openDataset}
+                          onUpload={openDatasetUpload}
                           onScore={openScoring}
                           onDelete={deleteLocalDataset}
                         />

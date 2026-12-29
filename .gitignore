@@ -82,3 +82,8 @@ node_modules/
 /.workbuddy/
 # vite build 会把 public 拷进 dist，网格由 server 的 /so-101-urdf 路由直接服务 public，dist 副本不入库
 leforge/frontend/dist/so-101-urdf/
+
+# Linux MS6MT ROS 2 workspace build outputs
+/leforge/ros2/build/
+/leforge/ros2/install/
+/leforge/ros2/log/

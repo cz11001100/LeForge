@@ -406,7 +406,7 @@ def get_default_robot_config(robot_type: str, available_configs: list):
 
 # Characters disallowed in a robot name (filesystem safety)
 _INVALID_NAME_CHARS = ("/", "\\", "..")
-_ROBOT_STRING_FIELDS = ("leader_port", "follower_port", "leader_config", "follower_config")
+_ROBOT_STRING_FIELDS = ("leader_port", "follower_port", "leader_config", "follower_config", "teleop_type")
 _ROBOT_LIST_FIELDS = ("cameras",)
 
 

@@ -145,11 +145,12 @@ const saveEvalConfig = (config: Partial<EvalConfig>) => {
 
 const EvaluationCard: React.FC<{
   job: JobRecord;
+  sshRequested?: boolean;
   // Sibling checkpoints of one imported run: renders a Checkpoint selector at
   // the front of the parameter grid that switches the evaluated job.
   variants?: ModelVariant[];
   onSelectJob?: (jobId: string) => void;
-}> = ({ job, variants, onSelectJob }) => {
+}> = ({ job, variants, onSelectJob, sshRequested = false }) => {
   const { baseUrl, fetchWithHeaders } = useApi();
   const { toast } = useToast();
   const [checkpoints, setCheckpoints] = useState<JobCheckpoint[]>([]);
@@ -285,6 +286,7 @@ const EvaluationCard: React.FC<{
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-1 flex-col gap-4">
+        {sshRequested && <p className="text-sm text-amber-700">SSH 评估尚未接入，暂时不能从此处启动远端评估。</p>}
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {variants && variants.length > 0 ? (
             <Field label="Checkpoint">
@@ -376,7 +378,7 @@ const EvaluationCard: React.FC<{
           ) : (
             <Button
               onClick={run}
-              disabled={starting}
+              disabled={starting || sshRequested}
               className="bg-purple-500 hover:bg-purple-600 text-white ml-auto"
             >
               {starting ? (

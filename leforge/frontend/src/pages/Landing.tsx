@@ -1,7 +1,8 @@
+import { realRobotWorkflow, simRobotWorkflow } from "@/lib/robotWorkflows";
 import MS6MTPicker from "@/components/landing/MS6MTPicker";
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { ChevronsUpDown, RotateCw, Rocket, Database, Brain, Loader2, FlaskConical } from "lucide-react";
+import { ChevronsUpDown, Rocket, Database, Brain, Loader2, FlaskConical, Repeat2, Wifi, Joystick, Glasses } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import LandingTopBar from "@/components/landing/LandingTopBar";
@@ -10,7 +11,6 @@ import RobotConfigManager from "@/components/landing/RobotConfigManager";
 import SimRobotTile from "@/components/landing/SimRobotTile";
 import RecordingModal from "@/components/landing/RecordingModal";
 import DatasetPicker from "@/components/landing/DatasetPicker";
-import ResumeDatasetPicker from "@/components/landing/ResumeDatasetPicker";
 import JobsSection from "@/components/jobs/JobsSection";
 import InferenceModal from "@/components/landing/InferenceModal";
 import EvaluationModal from "@/components/jobs/EvaluationModal";
@@ -35,7 +35,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { isHostedSpace } from "@/lib/isHostedSpace";
-import { getRecordingMode } from "@/lib/teleopMode";
+import { getRecordingMode, setTeleopMode } from "@/lib/teleopMode";
 import { startSimTeleoperation } from "@/lib/teleopStart";
 import {
   WorldMode,
@@ -69,10 +69,25 @@ const Landing = () => {
     isLoading: isLoadingRobots,
     selectRobot,
     createRobot,
+    updateTeleopType,
     deleteRobot,
   } = useRobots();
 
   const { datasets, loading: datasetsLoading, refresh: refreshDatasets } = useDatasets();
+
+  const [savingCaptureMode, setSavingCaptureMode] = useState(false);
+  const changeCaptureMode = async (type: "leader" | "pico") => {
+    if (!selectedRecord || savingCaptureMode) return;
+    setSavingCaptureMode(true);
+    try {
+      if (await updateTeleopType(selectedRecord.name, type)) {
+        if (type === "leader") setTeleopMode("leader");
+        if (type === "pico") toast({ title: "已选择 PICO VR", description: "当前支持输入预览，VR 采集尚未启用。" });
+      }
+    } finally {
+      setSavingCaptureMode(false);
+    }
+  };
 
   const [worldMode, setWorldMode] = useState<WorldMode>(() => getWorldMode());
   const handleWorldModeChange = useCallback((mode: WorldMode) => {
@@ -119,6 +134,9 @@ const Landing = () => {
   const [evalJob, setEvalJob] = useState<JobRecord | null>(null);
   const [evalGroup, setEvalGroup] = useState<ModelGroup | null>(null);
   const [evalPopoverOpen, setEvalPopoverOpen] = useState(false);
+  const [sshTraining, setSshTraining] = useState(false);
+  const [sshDeploy, setSshDeploy] = useState(false);
+  const [sshEvaluation, setSshEvaluation] = useState(false);
 
   // Collapse per-step imported jobs into one entry per training run so the
   // Deploy/Eval pickers mirror the model cards' checkpoint grouping. Only the
@@ -154,22 +172,26 @@ const Landing = () => {
   const landingMounted = useRef(true);
 
   const navigate = useNavigate();
-  const ms6mt = worldMode === "real" && selectedRecord?.model === "ms6mt"
+  const ms6mt = worldMode === "real" && realRobotWorkflow(selectedRecord?.model) === "ms6mt" && selectedRecord
     ? selectedRecord.name : null;
   const { toast } = useToast();
 
   const [simModel, setSimModel] = useState<string>(() => getSimRobotModel());
-  const customSim = worldMode === "sim" && simModel !== "so101";
+  const customSim = worldMode === "sim" && simRobotWorkflow(simModel) !== "so101";
+  const unsupportedReal = worldMode === "real" && !!selectedRecord &&
+    realRobotWorkflow(selectedRecord.model) === "unsupported";
+  const unavailableWorkflow = customSim || unsupportedReal;
+  const so101Record = realRobotWorkflow(selectedRecord?.model) === "so101" ? selectedRecord : null;
   const handleSimTeleop = () => {
-    if (simModel === "ms6mt") {
+    if (simRobotWorkflow(simModel) === "ms6mt") {
       navigate("/simulation", { state: { simModel } });
       return;
     }
-    if (simModel !== "so101") {
+    if (simRobotWorkflow(simModel) !== "so101") {
       toast({ title: "当前型号尚未提供仿真模型" });
       return;
     }
-    void startSimTeleoperation({ baseUrl, fetchWithHeaders, navigate, toast }, selectedRecord);
+    void startSimTeleoperation({ baseUrl, fetchWithHeaders, navigate, toast }, so101Record);
   };
   const handleSimModelChange = useCallback((model: string) => {
     setSimModel(model);
@@ -185,7 +207,7 @@ const Landing = () => {
   useEffect(() => {
     const navState = location.state as { resumeDataset?: string; resumeTask?: string } | null;
     const resumeDatasetFromNav = navState?.resumeDataset;
-    if (isLoadingRobots || ms6mt || customSim) return;
+    if (isLoadingRobots || ms6mt || unavailableWorkflow) return;
     if (resumeDatasetFromNav && !resumeHandledRef.current && !datasetsLoading) {
       resumeHandledRef.current = true;
       setResumeRepoId(resumeDatasetFromNav);
@@ -204,7 +226,7 @@ const Landing = () => {
       setShowRecordingModal(true);
       window.history.replaceState({}, "");
     }
-  }, [location.state, datasetsLoading, isLoadingRobots, ms6mt, customSim]);
+  }, [location.state, datasetsLoading, isLoadingRobots, ms6mt, unavailableWorkflow]);
 
   useEffect(() => {
     landingMounted.current = true;
@@ -225,10 +247,9 @@ const Landing = () => {
   };
 
   const handleTrainingClick = () =>
-    navigate(ms6mt ? "/training?ms6mt=" + encodeURIComponent(ms6mt) : "/training");
-
-  const handleSSHTrainingClick = () =>
-    navigate("/training", { state: { sshRunner: true } });
+    navigate(ms6mt ? "/training?ms6mt=" + encodeURIComponent(ms6mt) : "/training", {
+      state: { sshRunner: worldMode === "real" && !ms6mt && sshTraining },
+    });
 
   const openHubViewer = (repoId: string, isPrivate: boolean) => {
     const spacePath = `/spaces/lerobot/visualize_dataset?path=${encodeURIComponent(`/${repoId}`)}`;
@@ -236,22 +257,6 @@ const Landing = () => {
       ? `https://huggingface.co/login?next=${encodeURIComponent(spacePath)}`
       : `https://huggingface.co${spacePath}`;
     window.open(target, "_blank", "noopener,noreferrer");
-  };
-
-  const handlePickExisting = (item: DatasetItem) => {
-    if (item.source === "local" || item.source === "both") {
-      // Navigate to upload page for existing local datasets
-      navigate("/upload", {
-        state: {
-          datasetInfo: {
-            dataset_repo_id: item.repo_id,
-            source: item.source,
-          },
-        },
-      });
-      return;
-    }
-    openHubViewer(item.repo_id, item.private);
   };
 
   const handleResumeDataset = (item: DatasetItem) => {
@@ -342,10 +347,14 @@ const Landing = () => {
   };
 
   const handleStartRecording = async () => {
-    if (ms6mt || customSim || isLoadingRobots) return;
-    const robot = selectedRecord;
+    if (ms6mt || unavailableWorkflow || isLoadingRobots) return;
+    const robot = worldMode === "sim" ? so101Record : selectedRecord;
     const backend = effectiveRecordingBackend;
     const teleopMode = getRecordingMode(backend);
+    if (backend === "hardware" && robot?.teleop_type === "pico") {
+      toast({ title: "PICO 录制尚未启用", description: "请先在标定页面使用 PICO 输入预览。", variant: "destructive" });
+      return;
+    }
     if (backend === "hardware" && !robot) {
       toast({
         title: "No robot selected",
@@ -487,10 +496,28 @@ const Landing = () => {
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-purple-100">
                 <Database className="h-4 w-4 text-purple-700" />
               </span>
-              数据集 Dataset
+              采集 Collection
+              {worldMode === "real" && !ms6mt && !unsupportedReal && (
+                <span className="ml-auto flex items-center gap-1" role="group" aria-label="采集方式">
+                  <Button type="button" size="icon" variant="ghost" disabled={!selectedRecord || isLoadingRobots || savingCaptureMode}
+                    className={`h-7 w-7 ${selectedRecord && selectedRecord.teleop_type !== "pico" ? "bg-blue-200 text-blue-800 hover:bg-blue-300" : "text-slate-700 hover:text-slate-900"}`}
+                    aria-label="主臂 Leader 采集" aria-pressed={!!selectedRecord && selectedRecord.teleop_type !== "pico"}
+                    title={selectedRecord ? "主臂 Leader 采集" : "请先选择机器人"}
+                    onClick={() => void changeCaptureMode("leader")}>
+                    <Joystick className="h-4 w-4" />
+                  </Button>
+                  <Button type="button" size="icon" variant="ghost" disabled={!selectedRecord || isLoadingRobots || savingCaptureMode}
+                    className={`h-7 w-7 ${selectedRecord?.teleop_type === "pico" ? "bg-blue-200 text-blue-800 hover:bg-blue-300" : "text-slate-700 hover:text-slate-900"}`}
+                    aria-label="PICO VR 采集" aria-pressed={selectedRecord?.teleop_type === "pico"}
+                    title={selectedRecord ? "PICO VR 采集（采集功能尚未启用）" : "请先选择机器人"}
+                    onClick={() => void changeCaptureMode("pico")}>
+                    <Glasses className="h-4 w-4" />
+                  </Button>
+                </span>
+              )}
             </h3>
-            {customSim ? (
-              <Button variant="outline" onClick={() => toast({ title: "当前机型尚未接入此仿真流程" })}>
+            {unavailableWorkflow ? (
+              <Button variant="outline" onClick={() => toast({ title: "当前型号尚未接入此流程" })}>
                 暂未适配
               </Button>
             ) : ms6mt ? (
@@ -499,7 +526,13 @@ const Landing = () => {
             <DatasetPicker
               datasets={boardDatasets}
               loading={datasetsLoading}
-              onPickExisting={handlePickExisting}
+              onPickExisting={(item) => {
+                if (item.source === "hub") {
+                  openHubViewer(item.repo_id, item.private);
+                } else {
+                  handleResumeDataset(item);
+                }
+              }}
               onOpenCustom={handleOpenCustom}
               onImportHub={handleImportHub}
               onCreateNew={handleCreateDataset}
@@ -528,55 +561,22 @@ const Landing = () => {
           </div>
           <div className="forge-tile flex flex-col gap-2">
             <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center gap-2 min-[1800px]:text-[15px]">
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-100">
-                <RotateCw className="h-4 w-4 text-blue-700" />
-              </span>
-              续录 Resume
-            </h3>
-            {customSim ? (
-              <Button variant="outline" onClick={() => toast({ title: "当前机型尚未接入此仿真流程" })}>
-                暂未适配
-              </Button>
-            ) : ms6mt ? (
-              <MS6MTPicker robot={ms6mt} kind="resume" />
-            ) : (
-            <ResumeDatasetPicker
-              datasets={boardDatasets}
-              getRepoId={(d) => d.repo_id}
-              isSelectable={(d) => d.source === "local" || d.source === "both"}
-              loading={datasetsLoading}
-              onSelect={handleResumeDataset}
-            >
-              <Button
-                variant="outline"
-                className="w-full justify-between bg-sky-50 border-sky-300 text-slate-900 hover:bg-sky-200"
-              >
-                <span className="truncate text-blue-700 flex items-center gap-2">
-                  {datasetsLoading ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      正在加载数据集…
-                    </>
-                  ) : boardDatasets.filter((d) => d.source === "local" || d.source === "both").length === 0 ? (
-                    "暂无本地数据集 — 先录制一个…"
-                  ) : (
-                    "选择要续录的数据集…"
-                  )}
-                </span>
-                <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-              </Button>
-            </ResumeDatasetPicker>
-            )}
-          </div>
-          <div className="forge-tile flex flex-col gap-2">
-            <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center gap-2 min-[1800px]:text-[15px]">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-green-100">
                 <Brain className="h-4 w-4 text-green-700" />
               </span>
               模型 Model
+              {worldMode === "real" && !ms6mt && !unsupportedReal && (
+                <Button type="button" size="icon" variant="ghost"
+                  className={`ml-auto h-7 w-7 ${sshTraining ? "bg-blue-200 text-blue-800 hover:bg-blue-300" : "text-slate-700 hover:text-slate-900"}`}
+                  aria-label="SSH 训练模式" aria-pressed={sshTraining}
+                  title={sshTraining ? "SSH 训练已开启" : "开启 SSH 训练"}
+                  onClick={() => setSshTraining((enabled) => !enabled)}>
+                  <Wifi className="h-4 w-4" />
+                </Button>
+              )}
             </h3>
             <Button
-              disabled={customSim} title={customSim ? "当前机型暂不支持仿真训练" : undefined}
+              disabled={unavailableWorkflow} title={unavailableWorkflow ? "当前型号暂未接入此训练流程" : undefined}
               onClick={handleTrainingClick}
               className="w-full bg-green-600 hover:bg-green-700 text-white"
             >
@@ -589,9 +589,18 @@ const Landing = () => {
                 <Rocket className="h-4 w-4 text-cyan-700" />
               </span>
               部署 Deploy
+              {worldMode === "real" && !ms6mt && !unsupportedReal && (
+                <Button type="button" size="icon" variant="ghost"
+                  className={`ml-auto h-7 w-7 ${sshDeploy ? "bg-blue-200 text-blue-800 hover:bg-blue-300" : "text-slate-700 hover:text-slate-900"}`}
+                  aria-label="远程推理模式" aria-pressed={sshDeploy}
+                  title={sshDeploy ? "远程推理已开启（Zenoh）" : "开启远程推理（Zenoh）"}
+                  onClick={() => setSshDeploy((enabled) => !enabled)}>
+                  <Wifi className="h-4 w-4" />
+                </Button>
+              )}
             </h3>
-            {customSim ? (
-              <Button variant="outline" onClick={() => toast({ title: "当前机型尚未接入此仿真流程" })}>
+            {unavailableWorkflow ? (
+              <Button variant="outline" onClick={() => toast({ title: "当前型号尚未接入此流程" })}>
                 暂未适配
               </Button>
             ) : ms6mt ? (
@@ -658,9 +667,18 @@ const Landing = () => {
                 <FlaskConical className="h-4 w-4 text-purple-700" />
               </span>
               评估 Evaluation
+              {worldMode === "real" && !ms6mt && !unsupportedReal && (
+                <Button type="button" size="icon" variant="ghost"
+                  className={`ml-auto h-7 w-7 ${sshEvaluation ? "bg-blue-200 text-blue-800 hover:bg-blue-300" : "text-slate-700 hover:text-slate-900"}`}
+                  aria-label="SSH 评估模式" aria-pressed={sshEvaluation}
+                  title={sshEvaluation ? "SSH 评估模式已选择（远端功能待接入）" : "选择 SSH 评估模式"}
+                  onClick={() => setSshEvaluation((enabled) => !enabled)}>
+                  <Wifi className="h-4 w-4" />
+                </Button>
+              )}
             </h3>
-            {customSim ? (
-              <Button variant="outline" onClick={() => toast({ title: "当前机型尚未接入此仿真流程" })}>
+            {unavailableWorkflow ? (
+              <Button variant="outline" onClick={() => toast({ title: "当前型号尚未接入此流程" })}>
                 暂未适配
               </Button>
             ) : ms6mt ? (
@@ -715,6 +733,15 @@ const Landing = () => {
             </Popover>
             )}
           </div>
+          <div className="forge-tile flex flex-col gap-2">
+            <h3 className="font-semibold text-lg tracking-tight text-left h-10 flex items-center gap-2 min-[1800px]:text-[15px]">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-100">
+                <Repeat2 className="h-4 w-4 text-amber-700" />
+              </span>
+              回流 Data Feedback
+            </h3>
+            <Button variant="outline" disabled>功能开发中 Coming soon</Button>
+          </div>
         </div>
       </div>
 
@@ -725,10 +752,11 @@ const Landing = () => {
       <Footer />
 
       <EvaluationModal
-        open={!ms6mt && !customSim && evalModalOpen}
+        open={!ms6mt && !unavailableWorkflow && evalModalOpen}
         onOpenChange={setEvalModalOpen}
         job={evalJob}
         group={evalGroup ? evalGroup.members : undefined}
+        sshRequested={worldMode === "real" && sshEvaluation}
       />
 
       <UsageInstructionsModal
@@ -738,9 +766,9 @@ const Landing = () => {
       />
 
       <RecordingModal
-        open={!ms6mt && !customSim && showRecordingModal}
+        open={!ms6mt && !unavailableWorkflow && showRecordingModal}
         onOpenChange={handleRecordingModalClose}
-        robot={selectedRecord}
+        robot={worldMode === "sim" ? so101Record : selectedRecord}
         datasetName={datasetName}
         setDatasetName={setDatasetName}
         singleTask={singleTask}
@@ -769,13 +797,15 @@ const Landing = () => {
 
       {deployJob ? (
         <InferenceModal
-          open={!ms6mt && !customSim && deployModalOpen}
+          open={!ms6mt && !unavailableWorkflow && deployModalOpen}
           onOpenChange={setDeployModalOpen}
-          robot={selectedRecord}
+          robot={worldMode === "sim" ? so101Record : selectedRecord}
           jobId={deployJob.id}
           initialStep={deployStep}
           variants={deployGroup ? variantsOf(deployGroup) : undefined}
           defaultBackend={worldMode === "sim" ? "sim" : "hardware"}
+          initialRemoteEnabled={worldMode === "real" && sshDeploy}
+          onRemoteEnabledChange={setSshDeploy}
         />
       ) : null}
     </div>

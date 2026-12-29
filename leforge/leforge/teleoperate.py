@@ -17,7 +17,7 @@ import math
 import queue
 import threading
 import time
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -56,7 +56,7 @@ teleoperation_thread: threading.Thread | None = None
 current_robot = None
 current_teleop = None
 current_teleop_mode: str = TELEOP_MODE_LEADER
-current_backend: str = ROBOT_BACKEND_HARDWARE
+current_backend: Literal["hardware", "sim", "ms6mt"] = ROBOT_BACKEND_HARDWARE
 # Last accepted request, so a mode switch can restart the same session.
 _last_request: "TeleoperateRequest | None" = None
 # Guards the start path; the worker owns disconnect so stop() does not race.
@@ -79,7 +79,8 @@ class TeleoperateRequest(BaseModel):
     follower_config: str = ""
     ema_alpha: float | None = None  # EMA low-pass filter for jitter reduction
     teleop_mode: str = TELEOP_MODE_LEADER
-    backend: str = ROBOT_BACKEND_HARDWARE  # "hardware" or "sim"
+    backend: Literal["hardware", "sim", "ms6mt"] = ROBOT_BACKEND_HARDWARE
+    robot_model: Literal["so101"] = "so101"  # Legacy API serves only SO-101.
     sim_env: str = ""  # empty/builtin resolves to the vendored SO-101 scene
     sim_task_id: int | None = None
     sim_task: str = ""

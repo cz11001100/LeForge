@@ -29,7 +29,6 @@ export const DEFAULT_ROBOT_MODEL = "so101";
 
 export const FALLBACK_MODELS: RobotModel[] = [
   { id: "so101", name: "SO-100 / SO-101", kind: "serial", builtin: true },
-  { id: "ms6mt", name: "QKM MS6MT", kind: "ethernet", builtin: true },
 ];
 
 export const modelKindLabel = (kind: RobotModelKind): string =>

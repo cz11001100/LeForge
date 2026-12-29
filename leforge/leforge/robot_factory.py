@@ -23,8 +23,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .sim_runtime import envhub_cli_args, resolve_robot_scene, sim_env_kwargs
-
 if TYPE_CHECKING:
     from lerobot.robots.config import RobotConfig
     from lerobot.robots.robot import Robot
@@ -37,9 +35,11 @@ DEFAULT_SIM_ROBOT_ID = "leforge_sim"
 
 def normalize_robot_backend(value: str | None) -> str:
     """Map an incoming backend string onto a supported Robot implementation."""
-    if value == ROBOT_BACKEND_MS6MT:
-        return ROBOT_BACKEND_MS6MT
-    return ROBOT_BACKEND_SIM if value == ROBOT_BACKEND_SIM else ROBOT_BACKEND_HARDWARE
+    if value is None:
+        return ROBOT_BACKEND_HARDWARE
+    if value in (ROBOT_BACKEND_HARDWARE, ROBOT_BACKEND_SIM, ROBOT_BACKEND_MS6MT):
+        return value
+    raise ValueError(f"Unsupported robot backend: {value!r}")
 
 
 def create_robot_config(
@@ -64,34 +64,15 @@ def create_robot_config(
     """
     backend = normalize_robot_backend(backend)
     if backend == ROBOT_BACKEND_MS6MT:
-        from lerobot.robots.ms6mt import MS6MTConfig
-        return MS6MTConfig(id="qkm_ms6mt", mode=ms6mt_mode, pgia=ms6mt_pgia, cameras=cameras or {})
+        from .robot_backends import ms6mt
+        return ms6mt.create_config(mode=ms6mt_mode, pgia=ms6mt_pgia, cameras=cameras)
     if backend == ROBOT_BACKEND_SIM:
-        from lerobot.envs.configs import HubEnvConfig
-        from lerobot.robots.sim_robot import SimRobotConfig
-
-        scene = resolve_robot_scene(sim_env, sim_task)
-        make_env_kwargs = sim_env_kwargs(scene, sim_task)
-        if sim_episode_length is not None:
-            make_env_kwargs["episode_length"] = max(1, int(sim_episode_length))
-        return SimRobotConfig(
-            id=DEFAULT_SIM_ROBOT_ID,
-            env=HubEnvConfig(
-                hub_path=scene,
-                trust_remote_code=True,
-                make_env_kwargs=make_env_kwargs,
-            ),
-            task_id=sim_task_id,
-        )
-
-    from lerobot.robots.so_follower import SO101FollowerConfig
-
-    return SO101FollowerConfig(
-        port=follower_port,
-        id=follower_config_name,
-        cameras=cameras or {},
-        ema_alpha=ema_alpha,
-    )
+        from .robot_backends import so101_sim
+        return so101_sim.create_config(env=sim_env, task_id=sim_task_id, task=sim_task,
+                                       episode_length=sim_episode_length)
+    from .robot_backends import so101
+    return so101.create_config(port=follower_port, config_name=follower_config_name,
+                               cameras=cameras, ema_alpha=ema_alpha)
 
 
 def robot_cli_args(
@@ -109,28 +90,14 @@ def robot_cli_args(
     LeForge's frontend-dict formatting, while SimRobot cameras are owned by the
     environment and must not be overridden.
     """
+    backend = normalize_robot_backend(backend)
     if backend == ROBOT_BACKEND_MS6MT:
         raise ValueError("MS6MT 不接受 SO-101 的回放或策略下发，请使用机器人配置页。")
-    if normalize_robot_backend(backend) == ROBOT_BACKEND_SIM:
-        scene = resolve_robot_scene(sim_env, sim_task)
-        args = [
-            "--robot.type=sim",
-            f"--robot.id={DEFAULT_SIM_ROBOT_ID}",
-            *envhub_cli_args(
-                prefix="--robot.env",
-                hub_path=scene,
-                make_env_kwargs=sim_env_kwargs(scene, sim_task),
-            ),
-        ]
-        if sim_task_id is not None:
-            args.append(f"--robot.env.task_id={sim_task_id}")
-        return args
-
-    return [
-        "--robot.type=so101_follower",
-        f"--robot.port={follower_port}",
-        f"--robot.id={follower_config_name}",
-    ]
+    if backend == ROBOT_BACKEND_SIM:
+        from .robot_backends import so101_sim
+        return so101_sim.cli_args(env=sim_env, task_id=sim_task_id, task=sim_task)
+    from .robot_backends import so101
+    return so101.cli_args(port=follower_port, config_name=follower_config_name)
 
 
 def create_robot(
@@ -160,15 +127,12 @@ def create_robot(
         sim_task=sim_task,
         sim_episode_length=sim_episode_length,
     )
-    if normalize_robot_backend(backend) == ROBOT_BACKEND_SIM:
-        from lerobot.robots.sim_robot import SimRobot
-
-        return SimRobot(config)
-
+    backend = normalize_robot_backend(backend)
+    if backend == ROBOT_BACKEND_SIM:
+        from .robot_backends import so101_sim
+        return so101_sim.create(config)
     if backend == ROBOT_BACKEND_MS6MT:
-        from lerobot.robots.ms6mt import MS6MT
-        return MS6MT(config)
-
-    from lerobot.robots.so_follower import SO101Follower
-
-    return SO101Follower(config)
+        from .robot_backends import ms6mt
+        return ms6mt.create(config)
+    from .robot_backends import so101
+    return so101.create(config)

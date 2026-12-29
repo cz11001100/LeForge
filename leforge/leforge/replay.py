@@ -23,7 +23,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
@@ -44,7 +44,8 @@ _STATE_LOCK = threading.Lock()
 class ReplayRequest(BaseModel):
     repo_id: str
     episode: int = 0
-    backend: str = ROBOT_BACKEND_SIM
+    backend: Literal["hardware", "sim", "ms6mt"] = ROBOT_BACKEND_SIM
+    robot_model: Literal["so101"] = "so101"  # Legacy API serves only SO-101.
     follower_port: str = ""
     follower_config: str = ""
     sim_env: str = ""

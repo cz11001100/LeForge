@@ -155,7 +155,9 @@ const Upload = () => {
   const [isUploading, setIsUploading] = useState(false);
   // Never publish recorded robot data publicly by accident: private by default.
   const [uploadPrivate, setUploadPrivate] = useState(true);
-  const [showUploadConfirm, setShowUploadConfirm] = useState(false);
+  const [showUploadConfirm, setShowUploadConfirm] = useState(
+    () => location.state?.openUploadConfirm === true,
+  );
   const [uploadSuccess, setUploadSuccess] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState({

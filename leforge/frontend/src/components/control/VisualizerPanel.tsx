@@ -12,9 +12,13 @@ interface VisualizerPanelProps {
   title?: string;
   /** Optional content rendered as a column beside the 3D viewer (e.g. a camera panel). */
   viewer?: React.ReactNode;
+  /** Optional class overrides for the viewer wrapper (e.g. remove its frame). */
+  viewerClassName?: string;
   rightSlot?: React.ReactNode;
+  bottomSlot?: React.ReactNode;
   /** Optional controls rendered on the right side of the header row. */
   headerExtra?: React.ReactNode;
+  forgeTheme?: boolean;
 }
 
 const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
@@ -22,8 +26,11 @@ const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
   className,
   title = "遥操作 Teleoperation",
   viewer,
+  viewerClassName,
   rightSlot,
+  bottomSlot,
   headerExtra,
+  forgeTheme = false,
 }) => {
   return (
     <div
@@ -32,24 +39,25 @@ const VisualizerPanel: React.FC<VisualizerPanelProps> = ({
         className
       )}
     >
-      <div className="bg-sky-100 rounded-lg p-4 flex-1 flex flex-col min-h-0">
+      <div className={cn("rounded-lg p-4 flex-1 flex flex-col min-h-0", forgeTheme ? "border border-border/60 bg-card/60 backdrop-blur-xl" : "bg-sky-100")}>
         <div className="flex flex-wrap items-center gap-2 sm:gap-4 mb-4">
           <Button
             variant="ghost"
             size="icon"
             onClick={onGoBack}
-            className="text-slate-600 hover:text-slate-900 hover:bg-sky-200 flex-shrink-0"
+            className={cn("flex-shrink-0", forgeTheme ? "text-muted-foreground hover:text-foreground hover:bg-accent" : "text-slate-600 hover:text-slate-900 hover:bg-sky-200")}
           >
             <ArrowLeft className="h-5 w-5" />
           </Button>
           <Logo iconOnly={true} />
-          <div className="w-px h-6 bg-sky-200" />
-          <h2 className="text-xl font-medium text-slate-800">{title}</h2>
+          <div className={cn("w-px h-6", forgeTheme ? "bg-border" : "bg-sky-200")} />
+          <h2 className={cn("text-xl font-medium", forgeTheme ? "text-foreground" : "text-slate-800")}>{title}</h2>
           {headerExtra && <div className="ml-auto flex items-center gap-2">{headerExtra}</div>}
         </div>
-        <div className="flex-1 bg-sky-50 rounded border border-sky-200 min-h-[50vh] lg:min-h-0">
+        <div className={cn("flex-1 rounded border min-h-[50vh] lg:min-h-0", forgeTheme ? "bg-background/50 border-border/60" : "bg-sky-50 border-sky-200", viewerClassName)}>
           {viewer ?? <UrdfViewer />}
         </div>
+        {bottomSlot && <div className="mt-3 shrink-0">{bottomSlot}</div>}
       </div>
       {rightSlot && (
         <div className="lg:w-96 flex flex-col shrink-0 min-h-0">{rightSlot}</div>

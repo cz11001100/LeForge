@@ -30,7 +30,7 @@ export default function MS6MTPicker({ robot, kind }: { robot: string; kind: Kind
     setRecords([]);
     listMS6MTRecords()
       .then(items => {
-        if (active) setRecords(items.filter(item => model ? item.trained : kind !== "resume" || !item.labeled));
+        if (active) setRecords(items.filter(item => model ? item.trained : !item.labeled));
       })
       .catch(e => { if (active) setError(e.message); })
       .finally(() => { if (active) setLoading(false); });
@@ -40,7 +40,7 @@ export default function MS6MTPicker({ robot, kind }: { robot: string; kind: Kind
   function go(page: "training" | "recording" | "inference", record?: Meta) {
     const query = new URLSearchParams({ ms6mt: robot });
     if (record) query.set("dataset", record.name);
-    if (kind === "resume" && record) {
+    if ((kind === "resume" || kind === "dataset") && record) {
       query.set("resume", "1");
       query.set("task", record.task);
     } else if (page === "recording" && !record) {

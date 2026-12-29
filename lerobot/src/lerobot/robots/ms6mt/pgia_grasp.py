@@ -24,14 +24,17 @@ class PgiaGrasp:
     """Execute one bounded goal; fault is latched on ambiguous hardware state."""
     def __init__(self, channel, *, force_percent=20, speed_percent=10,
                  timeout_s=8.0, poll_s=0.2, clock=time.monotonic, sleep=time.sleep,
-                 on_status=None):
+                 on_status=None, position_tolerance=10):
         if not 20 <= force_percent <= 100 or not 1 <= speed_percent <= 100:
             raise ValueError('force or speed outside vendor range')
         if not 0 < timeout_s <= 30 or not 0.05 <= poll_s <= 2:
             raise ValueError('invalid timeout or poll interval')
+        if type(position_tolerance) is not int or not 0 <= position_tolerance <= 10:
+            raise ValueError('invalid position tolerance')
         self.channel, self.force, self.speed = channel, force_percent, speed_percent
         self.timeout_s, self.poll_s, self.clock, self.sleep = timeout_s, poll_s, clock, sleep
         self.on_status = on_status or (lambda state: None)
+        self.position_tolerance = position_tolerance
         self.fault = False
 
     def move(self, target: int, *, require_object: bool) -> GraspResult:
@@ -69,7 +72,7 @@ class PgiaGrasp:
                     self.fault = True
                     return GraspResult(False, False, state.position, 'object dropped', False)
                 terminal = ((state.grip == 2 and require_object) or
-                            (state.grip == 1 and abs(state.position - target) <= 10))
+                            (state.grip == 1 and abs(state.position - target) <= self.position_tolerance))
                 stable = (terminal and previous_terminal is not None and
                           previous_terminal.grip == state.grip and
                           abs(previous_terminal.position - state.position) <= 2)

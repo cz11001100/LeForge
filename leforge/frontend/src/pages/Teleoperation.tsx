@@ -1,3 +1,4 @@
+import { simRobotWorkflow } from "@/lib/robotWorkflows";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Crosshair, RotateCcw } from "lucide-react";
 import { getSimRobotModel, saveWorldMode, saveSimRobotModel } from "@/lib/worldMode";
@@ -559,10 +560,10 @@ export default function TeleoperationRoute({ mode }: { mode: "real" | "sim" }) {
   }, [legacy, mode]);
   if (legacy) return <Navigate replace to="/simulation" state={{ simModel: "ms6mt" }} />;
   if (mode === "sim") {
-    if (simModel === "ms6mt") {
+    if (simRobotWorkflow(simModel) === "ms6mt") {
       return <React.Suspense fallback={<div>正在加载 MuJoCo 仿真…</div>}><Simulation /></React.Suspense>;
     }
-    if (simModel !== "so101") return <Navigate replace to="/" />;
+    if (simRobotWorkflow(simModel) !== "so101") return <Navigate replace to="/" />;
     return <TeleoperationPage mode="sim" />;
   }
   const twin = params.get("twin");

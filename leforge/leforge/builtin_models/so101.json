@@ -1,0 +1,39 @@
+{
+  "id": "so101",
+  "name": "SO-100 / SO-101",
+  "kind": "serial",
+  "builtin": true,
+  "description": "Feetech 串口舵机臂（主臂 + 从臂）",
+  "motors": [
+    {
+      "name": "shoulder_pan",
+      "id": 1,
+      "model": "sts3215"
+    },
+    {
+      "name": "shoulder_lift",
+      "id": 2,
+      "model": "sts3215"
+    },
+    {
+      "name": "elbow_flex",
+      "id": 3,
+      "model": "sts3215"
+    },
+    {
+      "name": "wrist_flex",
+      "id": 4,
+      "model": "sts3215"
+    },
+    {
+      "name": "wrist_roll",
+      "id": 5,
+      "model": "sts3215"
+    },
+    {
+      "name": "gripper",
+      "id": 6,
+      "model": "sts3215"
+    }
+  ]
+}

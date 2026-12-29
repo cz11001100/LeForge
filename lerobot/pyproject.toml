@@ -442,6 +442,16 @@ torchcodec = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' and (pl
 
 [tool.setuptools.package-data]
 lerobot = ["sim/integrations/*.json", "annotations/steerable_pipeline/prompts/*.txt", "configs/recipes/*.yaml"]
+"lerobot.robots.ms6mt" = [
+    "sdk/SDK_V2.0.5338/C_include/*",
+    "sdk/SDK_V2.0.5338/C++_include/*",
+    "sdk/SDK_V2.0.5338/X86_Linux/C_C++_Static_lib/*",
+    "sdk/SDK_V2.0.5338/X86_Linux/C_C++_Dynamic_lib/*",
+    "sdk/SDK_V2.0.5338/X86_Linux/module_python_V3.7+/PallasSDK/*",
+    "sdk/SDK_V2.0.5338/X86_Windows/C_C++_Static_lib/*",
+    "sdk/SDK_V2.0.5338/X86_Windows/C_C++_Dynamic_lib/*",
+    "sdk/SDK_V2.0.5338/X86_Windows/module_python_V3.7+/PallasSDK/*",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

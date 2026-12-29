@@ -69,6 +69,7 @@ def tmp_lerobot_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(cfg, "LEADER_CONFIG_FILE", str(saved_dir / "leader_config.txt"))
     monkeypatch.setattr(cfg, "FOLLOWER_CONFIG_FILE", str(saved_dir / "follower_config.txt"))
     monkeypatch.setattr(cfg, "ROBOT_MODELS_PATH", str(models_dir))
+    monkeypatch.setattr(cfg, "ROBOTS_PATH", str(cache / "robots"))
 
     return cache
 

@@ -16,7 +16,14 @@
 
 from .config import RobotConfig
 from .robot import Robot
-from .ms6mt import MS6MTConfig
 from .utils import make_robot_from_config
 
 __all__ = ["MS6MTConfig", "Robot", "RobotConfig", "make_robot_from_config"]
+
+
+def __getattr__(name):
+    # Preserve the public import without loading the MS6MT driver for SO arms.
+    if name == "MS6MTConfig":
+        from .ms6mt import MS6MTConfig
+        return MS6MTConfig
+    raise AttributeError(name)

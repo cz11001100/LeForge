@@ -1,3 +1,4 @@
+import MS6MTTeachObserve from "./MS6MTTeachObserve";
 import { useState, useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -271,6 +272,7 @@ function Seven({ mode, robot }: { mode: Mode; robot: string }) {
             {note}
           </p>
         )}
+        {recording && <MS6MTTeachObserve robot={robot} />}
         <div className="grid gap-5 lg:grid-cols-2">
           <Card className="bg-sky-50/70 border-sky-300 text-slate-800">
             <CardHeader>

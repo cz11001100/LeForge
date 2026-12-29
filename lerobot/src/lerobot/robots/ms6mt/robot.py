@@ -5,7 +5,6 @@ powers on, switches operating modes, homes, clears alarms or starts EMI.
 """
 from __future__ import annotations
 
-import importlib
 import math
 import os
 import sys
@@ -13,46 +12,16 @@ import threading
 import time
 from contextlib import ExitStack
 from numbers import Real
-from pathlib import Path
 
 from lerobot.cameras import make_cameras_from_configs
 from ..robot import Robot
 from . import MS6MTConfig
 from .pgia_protocol import PgiaNotReady
+from .platforms import load_sdk
 
 JOINTS = tuple(f"j{i}.pos" for i in range(1, 7))
 GAP = "pgia_mm.pos"
 PREVIEW = (-90., -90., -60., -120., 90., 0.)
-_SDK_LOCK = threading.Lock()
-
-
-def load_sdk():
-    """Only load the operator's local SDK, never install/fetch code."""
-    location = os.environ.get("PALLAS_SDK_PYTHON")
-    if not location:
-        raise FileNotFoundError("Set PALLAS_SDK_PYTHON to the directory containing PallasSDK.")
-    root = Path(location).resolve()
-    pkg = root / "PallasSDK"
-    lib = pkg / ("PallasSDK.dll" if sys.platform == "win32" else "libPallasSDK.so")
-    if not (pkg / "__init__.py").is_file() or not lib.is_file():
-        raise FileNotFoundError(f"未找到 {lib}。请将 PALLAS_SDK_PYTHON 指向含 PallasSDK 的目录。")
-    with _SDK_LOCK:
-        if "PallasSDK" in sys.modules:
-            sdk = sys.modules["PallasSDK"]
-            if Path(sdk.__file__).resolve().parent != pkg:
-                raise RuntimeError("已有另一版本的 PallasSDK，请重启服务。")
-            return sdk
-        sys.path.insert(0, str(root))
-        old = os.environ.get("PALLAS_SDK_LIB")
-        os.environ["PALLAS_SDK_LIB"] = str(lib)
-        try:
-            return importlib.import_module("PallasSDK")
-        finally:
-            sys.path.remove(str(root))
-            if old is None:
-                os.environ.pop("PALLAS_SDK_LIB", None)
-            else:
-                os.environ["PALLAS_SDK_LIB"] = old
 
 
 def _number(v):
@@ -165,7 +134,16 @@ class MS6MT(Robot):
         self._stack.callback(c.destroy)
         self.info["sdk"] = c.get_sdk_version()
         try:
-            checked(c.connect(self.config.ip, self.config.port))
+            try:
+                checked(c.connect(self.config.ip, self.config.port))
+            except Exception as exc:
+                # Pallas on Linux can leave the macro channel usable after
+                # connect fails while writing the EMI port. The source driver
+                # retries the *same* controller object, not a new session.
+                if sys.platform != "linux" or getattr(exc, "code", None) != -118:
+                    raise
+                time.sleep(.5)
+                checked(c.connect(self.config.ip, self.config.port))
         except Exception:
             try:
                 c.disconnect()

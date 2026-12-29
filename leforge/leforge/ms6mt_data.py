@@ -353,3 +353,120 @@ async def capture(ws: WebSocket, name: str):
             await ws.close()
         except (RuntimeError,WebSocketDisconnect):
             pass
+
+# Six-axis teach observations are separate from seven-axis datasets: the jaw and
+# actions are genuinely unknown, not zeros or synthetic targets.
+TEACH_ROOT = Path(HF_LEROBOT_HOME) / "ms6mt_teach_observations"
+TEACH_LIMIT = 1200
+
+
+def teach_sample(robot, start):
+    started = time.monotonic()
+    values = robot.positions()
+    completed = time.monotonic()
+    joints = [float(values[f"j{i}.pos"]) for i in range(1, 7)]
+    if not np.isfinite(joints).all():
+        raise ValueError("六轴反馈包含无效数值。")
+    try:
+        mode = int(robot.arm.get_mode(timeout=600))
+        mode_error = None
+    except Exception as exc:
+        mode, mode_error = None, friendly(exc)
+    return {"elapsed_s": completed - start, "read_duration_s": completed - started,
+            "host_time_unix_s": time.time(), "joints_deg": joints,
+            "state": dict(robot.info), "controller_mode": mode, "mode_error": mode_error}
+
+
+def save_teach(samples, robot_name, task):
+    import os
+    from datetime import timezone
+    if len(samples) < 2 or len(samples) > TEACH_LIMIT:
+        raise ValueError("需要 2 至 1200 帧有效六轴观测。")
+    times = [s["elapsed_s"] for s in samples]
+    if not all(np.isfinite(t) for t in times) or any(b <= a for a, b in zip(times, times[1:])):
+        raise ValueError("采样时间无效，未保存。")
+    TEACH_ROOT.mkdir(parents=True, exist_ok=True)
+    path = TEACH_ROOT / ("teach_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_") + secrets.token_hex(4) + ".json")
+    payload = {"version": 1, "kind": "six_joint_observation", "robot": robot_name,
+               "task": task, "joint_unit": "degree", "timestamps": "host, not controller-synchronized",
+               "gripper": None, "actions": None, "samples": samples}
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return {"path": str(path), "frames": len(samples), "seconds": round(times[-1]-times[0], 3)}
+
+
+@router.websocket("/ws/ms6mt-teach-observe/{name}")
+async def teach_observe(ws: WebSocket, name: str):
+    from .utils.config import get_robot_record, is_valid_robot_name
+    host = ws.headers.get("host", "")
+    if not ws.client or ws.client.host not in _LOCAL or host.split(":")[0] not in _LOCAL or ws.headers.get("origin") != "http://" + host:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    panel = Panel()
+    samples = None
+    try:
+        record = get_robot_record(name) if is_valid_robot_name(name) else None
+        if not record or record.get("model") != "ms6mt":
+            raise ValueError("请先选择已保存的 MS6MT。")
+        data = await asyncio.wait_for(ws.receive_json(), 6)
+        if data != {"op": "observe"}:
+            raise ValueError("只允许启动六轴只读观察。")
+        await run_in_threadpool(panel.start, {"mode": "read", "pgia": False})
+        start = time.monotonic()
+        task = ""
+        while True:
+            frame = await run_in_threadpool(teach_sample, panel.robot, start)
+            if samples is not None:
+                if len(samples) < TEACH_LIMIT:
+                    samples.append(frame)
+            await asyncio.wait_for(ws.send_json({"frame": frame, "recording": samples is not None,
+                                                 "count": len(samples) if samples is not None else 0}), 3)
+            data = await asyncio.wait_for(ws.receive_json(), 6)
+            op = data.get("op")
+            if op == "next":
+                await asyncio.sleep(.08)
+            elif op == "record" and samples is None:
+                task = str(data.get("task", "")).strip()[:120]
+                if not task:
+                    raise ValueError("请填写示教名称。")
+                samples = []
+            elif op == "save" and samples is not None:
+                result = await run_in_threadpool(save_teach, samples, name, task)
+                samples = None
+                await asyncio.wait_for(ws.send_json({"saved": result}), 3)
+            elif op == "discard" and samples is not None:
+                samples = None
+                await asyncio.wait_for(ws.send_json({"discarded": True}), 3)
+            elif op == "disconnect":
+                if samples is not None:
+                    raise ValueError("录制尚未保存，已放弃本段。")
+                break
+            else:
+                raise ValueError("当前状态不支持该操作。")
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        try:
+            await ws.send_json({"error": friendly(exc)})
+        except (RuntimeError, WebSocketDisconnect):
+            pass
+    finally:
+        try:
+            await run_in_threadpool(panel.close)
+        except Exception:
+            try:
+                await ws.send_json({"error": "关闭连接失败，请检查控制柜连接状态。"})
+            except (RuntimeError, WebSocketDisconnect):
+                pass
+        try:
+            await ws.close()
+        except (RuntimeError, WebSocketDisconnect):
+            pass

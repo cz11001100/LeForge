@@ -1,0 +1,8 @@
+{
+  "id": "ms6mt",
+  "name": "QKM MS6MT",
+  "kind": "ethernet",
+  "builtin": true,
+  "description": "以太网 SDK 七轴臂（J1–J6 + PGIA 夹爪）",
+  "motors": []
+}

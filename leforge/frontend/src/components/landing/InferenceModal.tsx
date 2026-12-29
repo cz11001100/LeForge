@@ -84,6 +84,8 @@ interface Props {
   variants?: ModelVariant[];
   // SIM board opens straight on the simulator; REAL defaults to hardware.
   defaultBackend?: "hardware" | "sim";
+  initialRemoteEnabled?: boolean;
+  onRemoteEnabledChange?: (enabled: boolean) => void;
 }
 
 const DEFAULT_FPS = 30;
@@ -125,6 +127,8 @@ const InferenceModal: React.FC<Props> = ({
   initialStep,
   variants,
   defaultBackend = "hardware",
+  initialRemoteEnabled = false,
+  onRemoteEnabledChange,
 }) => {
   const { baseUrl, fetchWithHeaders } = useApi();
   const { toast } = useToast();
@@ -176,7 +180,11 @@ const InferenceModal: React.FC<Props> = ({
 
   // Remote inference (LeRobot 0.7 Zenoh). The policy runs on a separately
   // started lerobot-policy-server; the fields must match its server.yaml.
-  const [remoteEnabled, setRemoteEnabled] = useState(false);
+  const [remoteEnabled, setRemoteEnabledState] = useState(false);
+  const setRemoteEnabled = (enabled: boolean) => {
+    setRemoteEnabledState(enabled);
+    onRemoteEnabledChange?.(enabled);
+  };
   const [remoteEndpoint, setRemoteEndpoint] = useState("tcp/127.0.0.1:7447");
   const [remoteDeployment, setRemoteDeployment] = useState("");
   const [remoteSemantics, setRemoteSemantics] = useState("");
@@ -214,8 +222,16 @@ const InferenceModal: React.FC<Props> = ({
 
   // SIM board opens straight on the simulator; re-seed on each opening.
   useEffect(() => {
-    if (open) setBackend(defaultBackend);
-  }, [open, defaultBackend]);
+    if (open) {
+      setBackend(defaultBackend);
+      setRemoteEnabledState(initialRemoteEnabled);
+      if (initialRemoteEnabled) {
+        setSmoothStrength(0);
+        setRtcGuidance(0);
+        setBonEnabled(false);
+      }
+    }
+  }, [open, defaultBackend, initialRemoteEnabled]);
 
   // Existing capture datasets, fetched once per modal opening that shows them.
   useEffect(() => {

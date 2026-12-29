@@ -154,6 +154,24 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
     }
   };
 
+  const addMS6MTPreset = async () => {
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await fetch(`${baseUrl}/robot-models/presets/ms6mt`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok || data.status !== "success") throw new Error(data.message || "添加失败");
+      reset();
+      onOpenChange(false);
+      await onImported?.(data.model as RobotModel);
+      toast({ title: "已添加 QKM MS6MT", description: "可选择该型号并配置连接。" });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const selectedMeshNames = new Set(meshFiles.map((f) => f.name.toLowerCase()));
   const missingMeshes = urdfMeshes.filter((m) => !selectedMeshNames.has(m.toLowerCase()));
 
@@ -173,6 +191,13 @@ const RobotModelImportDialog: React.FC<Props> = ({ open, onOpenChange, onImporte
         />
 
         <div className="space-y-4 px-6 py-5">
+          <div className="rounded-md border border-sky-300 bg-sky-50 p-3 text-sm text-slate-700">
+            <p>已有适配：QKM MS6MT（以太网与专属仿真）。</p>
+            <Button type="button" variant="outline" className="mt-2" disabled={submitting} onClick={() => void addMS6MTPreset()}>
+              添加 MS6MT
+            </Button>
+          </div>
+          <p className="text-xs text-slate-600">也可登记其他型号。导入模型资料后，连接和控制功能需对应适配后才可使用。</p>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-2">
               <Label htmlFor="rm-id" className="text-sm font-medium text-slate-700">

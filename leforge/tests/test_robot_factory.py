@@ -14,15 +14,18 @@
 
 from __future__ import annotations
 
+import pytest
+
 from leforge.robot_factory import create_robot, normalize_robot_backend, robot_cli_args
 from leforge.sim_runtime import envhub_cli_args, sim_scene_kwargs
 
 
-def test_normalize_robot_backend_defaults_unknown_values_to_hardware() -> None:
+def test_normalize_robot_backend_rejects_unknown_values() -> None:
     assert normalize_robot_backend("sim") == "sim"
     assert normalize_robot_backend("hardware") == "hardware"
     assert normalize_robot_backend(None) == "hardware"
-    assert normalize_robot_backend("typo") == "hardware"
+    with pytest.raises(ValueError, match="Unsupported robot backend"):
+        normalize_robot_backend("typo")
 
 
 def test_robot_cli_args_select_sim_envhub_without_serial_fields() -> None:

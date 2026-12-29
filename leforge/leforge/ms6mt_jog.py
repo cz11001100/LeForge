@@ -3,6 +3,7 @@ import asyncio
 import math
 import os
 import secrets
+import sys
 import threading
 import time
 
@@ -52,7 +53,7 @@ class Manual:
             limits.append((max(low, -180.)+.2, min(high, 180.)-.2))
         self.limits = limits
 
-    def status(self, *, inching=False):
+    def status(self, *, inching=False, holding=False):
         safety = list(self.c.get_status(timeout=600))
         mode = self.r.get_operate_mode(timeout=600)
         errors = self.c.check_error(timeout=600)
@@ -71,11 +72,13 @@ class Manual:
             blocks.append("三段开关未处于中间档")
         if not normal or info["drag"] != 0 or info["recording"] != 0:
             blocks.append("非普通模式、拖动或轨迹记录中")
-        if info["moving"] not in (0, 1):
+        if info["moving"] not in (0, 1) and not (holding and info["moving"] == 2):
             blocks.append("机械臂未静止")
         if inching and jog[:2] != [1, 1]:
             blocks.append("寸动模式已改变")
-        if not inching and jog[1] != 0:
+        elif holding and jog[:2] != [0, 1]:
+            blocks.append("连续 Jog 模式已改变")
+        elif not inching and not holding and jog[1] != 0:
             blocks.append("已有 Jog 会话")
         if errors:
             blocks.append("控制柜有报警")
@@ -83,6 +86,28 @@ class Manual:
                     safety=safety, mode=mode, limits=self.limits, alarms=errors[:10],
                     blocks=blocks, owned=self.owned, enabled=enabled(), sampled=time.time(),
                     message=self.message)
+
+    def gravity_readiness(self):
+        """Read vendor configuration only. Does not determine safe entry or change modes."""
+        result = {"sampled": time.time(), "sdk": self.robot.info.get("sdk"),
+                  "firmware": self.robot.info.get("firmware"), "values": {}, "errors": {}}
+        for key, method, length in (("control_mode", "get_mode", None),
+                                    ("mount_pose", "get_mount_pos", 6),
+                                    ("payload", "get_payload", 10)):
+            try:
+                value = getattr(self.r, method)(timeout=300)
+                if length is None:
+                    if type(value) is not int or value not in (0, 1, 2):
+                        raise ValueError("控制模式读数无效")
+                else:
+                    value = list(value)
+                    if len(value) != length or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value):
+                        raise ValueError("参数数量或数值无效")
+                result["values"][key] = value
+            except Exception as exc:
+                result["values"][key] = None
+                result["errors"][key] = friendly(exc)
+        return result
 
     def guard(self):
         if not enabled() or not self.owned or self.stop_requested.is_set():
@@ -262,10 +287,12 @@ class Manual:
 
 
 async def _commands(ws, arm, twin=None):
+    from .ms6mt_payload import PayloadState, handle_payload_op
     inbox = asyncio.Queue(maxsize=1)
     closed = asyncio.Event()
     busy = False
     last_seen = time.monotonic()
+    payload = None
 
     async def receive():
         nonlocal last_seen
@@ -310,7 +337,16 @@ async def _commands(ws, arm, twin=None):
             reply = {"ack": True}
             try:
                 op = cmd.get("op")
-                if op == "claim":
+                if op == "gravity_readiness":
+                    reply["gravity_readiness"] = await run_in_threadpool(arm.gravity_readiness)
+                elif op.startswith("payload_"):
+                    try:
+                        if payload is None:
+                            payload = await run_in_threadpool(PayloadState, arm.robot)
+                        reply["payload"] = await run_in_threadpool(handle_payload_op, payload, op, cmd)
+                    except Exception as exc:
+                        reply["warning"] = friendly(exc)
+                elif op == "claim":
                     await run_in_threadpool(arm.acquire,cmd.get("phrase"))
                 elif op == "release":
                     await run_in_threadpool(arm.release)
@@ -354,8 +390,13 @@ async def session(ws: WebSocket, name: str):
             raise Refused("请重新连接。")
         twin = await run_in_threadpool(Twin) if mode == "read-twin" else None
         await run_in_threadpool(panel.start,{"mode":"read"})
-        arm = await run_in_threadpool(Manual,panel)
-        await _commands(ws,arm,twin)
+        if sys.platform == "linux":
+            from .ms6mt_jog_linux import LinuxManual, commands as linux_commands
+            arm = await run_in_threadpool(LinuxManual, panel)
+            await linux_commands(ws, arm, twin)
+        else:
+            arm = await run_in_threadpool(Manual, panel)
+            await _commands(ws, arm, twin)
     except WebSocketDisconnect:
         pass
     except Exception as exc:

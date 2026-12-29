@@ -63,7 +63,7 @@ include = ["leforge*", "frontend"]
 
 [tool.setuptools.package-data]
 frontend = ["dist/**/*"]
-leforge = ["assets/**/*"]
+leforge = ["assets/**/*", "builtin_models/*.json"]
 
 [tool.uv]
 # uv resolves for every platform by default; lerobot 0.7's aarch64/arm64-linux

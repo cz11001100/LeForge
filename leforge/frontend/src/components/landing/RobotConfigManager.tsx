@@ -1,3 +1,4 @@
+import { realRobotWorkflow } from "@/lib/robotWorkflows";
 import React from "react";
 import { useNavigate } from "react-router-dom";
 import { useApi } from "@/contexts/ApiContext";
@@ -43,8 +44,16 @@ const RobotConfigManager: React.FC<RobotConfigManagerProps> = ({
   };
 
   const handleTeleop = (robot: RobotRecord) => {
-    if (robot.model === "ms6mt") {
+    if (robot.teleop_type === "pico") {
+      toast({ title: "PICO 遥操尚未启用", description: "请先在标定页面使用 PICO 输入预览。", variant: "destructive" });
+      return;
+    }
+    if (realRobotWorkflow(robot.model) === "ms6mt") {
       navigate("/teleoperation?ms6mt=" + encodeURIComponent(robot.name));
+      return;
+    }
+    if (realRobotWorkflow(robot.model) !== "so101") {
+      toast({ title: "当前型号尚未接入遥操作", variant: "destructive" });
       return;
     }
     void startTeleoperation(

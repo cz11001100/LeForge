@@ -252,15 +252,28 @@ _flavors_cache: dict = {"data": None, "fetched_at": 0.0}
 _FLAVOR_CACHE_TTL_SECONDS = 300.0
 
 
-from .ms6mt_panel import router as ms6mt_router
-
-from . import ms6mt_data, ms6mt_jog  # register local MS6MT routes
-
 app = FastAPI()
 app.include_router(dataset_quality_router)
-from .ms6mt_sim_api import router as ms6mt_sim_router
-app.include_router(ms6mt_sim_router)
-app.include_router(ms6mt_router)
+
+# Optional robot-specific modules must not prevent other arms from starting.
+# Include a group only after all of its route modules loaded successfully.
+try:
+    from .ms6mt_panel import router as ms6mt_router
+    from . import ms6mt_data, ms6mt_jog, ms6mt_feedback, ms6mt_payload  # register routes on the shared router
+except Exception:
+    logging.exception("MS6MT hardware routes unavailable")
+else:
+    app.include_router(ms6mt_router)
+
+try:
+    from .ms6mt_sim_api import router as ms6mt_sim_router
+except Exception:
+    logging.exception("MS6MT simulation routes unavailable")
+else:
+    app.include_router(ms6mt_sim_router)
+
+from .pico_input import router as pico_input_router
+app.include_router(pico_input_router)
 
 # In dev mode the React app runs on :8080 while the API runs on :8000; in
 # prod they share an origin and CORS is unnecessary. allow_credentials with
@@ -1209,6 +1222,22 @@ _NO_STORE = {
     "Expires": "0",
     "X-Accel-Buffering": "no",  # nginx: don't buffer the MJPEG stream
 }
+
+
+@app.get("/camera-preview/{camera_index}")
+def camera_preview(camera_index: int, rotation: int = 0):
+    """Standalone MJPEG preview of a host camera, independent of recording."""
+    from .camera_preview import CameraPreviewError, LocalCameraPreview
+
+    try:
+        preview = LocalCameraPreview(camera_index, rotation)
+    except CameraPreviewError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    return StreamingResponse(
+        preview.frames(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers=_NO_STORE,
+    )
 
 
 @app.post("/network-camera-source")
@@ -2891,6 +2920,9 @@ def upsert_robot(name: str, data: dict, create: bool = False):
     """
     if not is_valid_robot_name(name):
         return JSONResponse(status_code=400, content={"status": "error", "message": "Invalid robot name"})
+    teleop_type = (data or {}).get("teleop_type")
+    if teleop_type is not None and teleop_type not in ("", "leader", "pico"):
+        return JSONResponse(status_code=400, content={"status": "error", "message": "未知遥操类型"})
     model = (data or {}).get("model")
     if isinstance(model, str) and model.strip() and not robot_models.is_known_model(model.strip()):
         return JSONResponse(
@@ -2932,7 +2964,7 @@ def delete_robot(name: str):
 
 @app.get("/robot-models")
 def get_robot_models():
-    """List every known arm model (built-in so101/ms6mt + imported ones)."""
+    """List the default arm and explicitly added or previously configured models."""
     return {"status": "success", "models": robot_models.list_models()}
 
 
@@ -3003,6 +3035,15 @@ async def import_robot_model(request: Request):
         )
     except FileExistsError as exc:
         return JSONResponse(status_code=409, content={"status": "error", "message": str(exc)})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
+    return {"status": "success", "model": model}
+
+
+@app.post("/robot-models/presets/{model_id}")
+def enable_robot_model_preset(model_id: str):
+    try:
+        model = robot_models.enable_preset(model_id)
     except ValueError as exc:
         return JSONResponse(status_code=400, content={"status": "error", "message": str(exc)})
     return {"status": "success", "model": model}

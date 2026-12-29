@@ -19,9 +19,10 @@ interface Props {
   // Sibling checkpoints of one imported run; when given, the card shows a
   // checkpoint selector (in its parameter grid) that switches the evaluated job.
   group?: JobRecord[];
+  sshRequested?: boolean;
 }
 
-const EvaluationModal: React.FC<Props> = ({ open, onOpenChange, job, group }) => {
+const EvaluationModal: React.FC<Props> = ({ open, onOpenChange, job, group, sshRequested = false }) => {
   const members = group && group.length > 0 ? group : null;
   const [activeId, setActiveId] = useState<string | null>(job?.id ?? null);
   useEffect(() => {
@@ -63,15 +64,16 @@ const EvaluationModal: React.FC<Props> = ({ open, onOpenChange, job, group }) =>
               <EvaluationCard
                 key={activeJob.id}
                 job={activeJob}
+                sshRequested={sshRequested}
                 variants={variants}
                 onSelectJob={setActiveId}
               />
-              <SimEvalCard
+              {!sshRequested && <SimEvalCard
                 key={`sim-${activeJob.id}`}
                 job={activeJob}
                 variants={variants}
                 onSelectJob={setActiveId}
-              />
+              />}
             </div>
           </div>
         ) : null}

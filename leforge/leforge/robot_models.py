@@ -33,6 +33,7 @@ with a ``model.json`` manifest plus the uploaded URDF / mesh files.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -49,31 +50,28 @@ _MESH_EXTS = (".stl", ".dae", ".obj", ".ply")
 _MAX_URDF_BYTES = 5 * 1024 * 1024
 _MAX_MESH_BYTES = 128 * 1024 * 1024
 
-BUILTIN_MODELS: dict[str, dict[str, Any]] = {
-    "so101": {
-        "id": "so101",
-        "name": "SO-100 / SO-101",
-        "kind": "serial",
-        "builtin": True,
-        "description": "Feetech 串口舵机臂（主臂 + 从臂）",
-        "motors": [
-            {"name": "shoulder_pan", "id": 1, "model": "sts3215"},
-            {"name": "shoulder_lift", "id": 2, "model": "sts3215"},
-            {"name": "elbow_flex", "id": 3, "model": "sts3215"},
-            {"name": "wrist_flex", "id": 4, "model": "sts3215"},
-            {"name": "wrist_roll", "id": 5, "model": "sts3215"},
-            {"name": "gripper", "id": 6, "model": "sts3215"},
-        ],
-    },
-    "ms6mt": {
-        "id": "ms6mt",
-        "name": "QKM MS6MT",
-        "kind": "ethernet",
-        "builtin": True,
-        "description": "以太网 SDK 七轴臂（J1–J6 + PGIA 夹爪）",
-        "motors": [],
-    },
-}
+# Each built-in model owns its metadata. A broken optional model must not
+# prevent the registry (and other models) from loading.
+BUILTIN_MODEL_IDS = ("so101", "ms6mt")
+DEFAULT_MODEL_IDS = ("so101",)
+OPTIONAL_PRESET_IDS = ("ms6mt",)
+
+
+def _load_builtin_models() -> dict[str, dict[str, Any]]:
+    models = {}
+    for model_id in BUILTIN_MODEL_IDS:
+        path = Path(__file__).with_name("builtin_models") / f"{model_id}.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("id") != model_id:
+                raise ValueError("invalid built-in model metadata")
+            models[model_id] = data
+        except (OSError, ValueError):
+            logging.exception("Could not load built-in robot model %s", model_id)
+    return models
+
+
+BUILTIN_MODELS: dict[str, dict[str, Any]] = _load_builtin_models()
 
 
 def _models_root() -> Path:
@@ -96,13 +94,33 @@ def _load_imported(model_dir: Path) -> dict[str, Any] | None:
     return data
 
 
+def _preset_enabled(model_id: str) -> bool:
+    if (_models_root() / model_id / "preset.enabled").is_file():
+        return True
+    # Upgrades must keep a previously configured arm available without migration.
+    return any(record.get("model") == model_id for record in config.list_robot_records())
+
+
+def enable_preset(model_id: str) -> dict[str, Any]:
+    """Enable a bundled integration without accepting a user-supplied driver."""
+    if model_id not in OPTIONAL_PRESET_IDS or model_id not in BUILTIN_MODELS:
+        raise ValueError("未知或不可用的机械臂扩展")
+    target = _models_root() / model_id
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "preset.enabled").touch(exist_ok=True)
+    return dict(BUILTIN_MODELS[model_id])
+
+
 def list_models() -> list[dict[str, Any]]:
     """Built-in models first, then imported ones sorted by id."""
-    models: list[dict[str, Any]] = [dict(m) for m in BUILTIN_MODELS.values()]
+    models: list[dict[str, Any]] = [
+        dict(model) for model_id, model in BUILTIN_MODELS.items()
+        if model_id in DEFAULT_MODEL_IDS or _preset_enabled(model_id)
+    ]
     root = _models_root()
     if root.is_dir():
         for child in sorted(root.iterdir()):
-            if child.is_dir() and child.name not in BUILTIN_MODELS:
+            if child.is_dir() and child.name not in BUILTIN_MODEL_IDS:
                 loaded = _load_imported(child)
                 if loaded is not None:
                     models.append(loaded)
@@ -112,8 +130,11 @@ def list_models() -> list[dict[str, Any]]:
 def get_model(model_id: str) -> dict[str, Any] | None:
     if not isinstance(model_id, str) or not model_id:
         return None
-    if model_id in BUILTIN_MODELS:
-        return dict(BUILTIN_MODELS[model_id])
+    if model_id in BUILTIN_MODEL_IDS:
+        if model_id not in DEFAULT_MODEL_IDS and not _preset_enabled(model_id):
+            return None
+        model = BUILTIN_MODELS.get(model_id)
+        return dict(model) if model is not None else None
     model_dir = _models_root() / model_id
     if not model_dir.is_dir():
         return None
@@ -216,7 +237,7 @@ def import_model(
     model_id = str(manifest.get("id", "")).strip()
     if not _MODEL_ID_RE.match(model_id):
         raise ValueError("型号 ID 需为 2–32 位小写字母开头的字母/数字/下划线，例如 my_arm")
-    if model_id in BUILTIN_MODELS:
+    if model_id in BUILTIN_MODEL_IDS:
         raise ValueError(f"型号 {model_id} 是内置型号，不能覆盖")
     target_dir = _models_root() / model_id
     if target_dir.exists():
@@ -302,7 +323,7 @@ def import_model(
 
 
 def delete_model(model_id: str) -> None:
-    if model_id in BUILTIN_MODELS:
+    if model_id in BUILTIN_MODEL_IDS:
         raise ValueError(f"不能删除内置型号 {model_id}")
     target_dir = _models_root() / model_id
     if not target_dir.is_dir():
@@ -312,7 +333,7 @@ def delete_model(model_id: str) -> None:
 
 def model_file_path(model_id: str, filename: str) -> Path | None:
     """Path of an imported file (URDF/mesh) inside the model directory, if it exists."""
-    if model_id in BUILTIN_MODELS or not _MODEL_ID_RE.match(model_id):
+    if model_id in BUILTIN_MODEL_IDS or not _MODEL_ID_RE.match(model_id):
         return None
     base = os.path.basename(str(filename or ""))
     if not base or base in (".", ".."):

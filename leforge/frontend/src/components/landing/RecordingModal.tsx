@@ -355,7 +355,7 @@ const RecordingModal: React.FC<RecordingModalProps> = ({
                 <div className="flex items-center justify-between pt-2 border-t border-sky-300">
                   <span className="text-sm text-slate-700">Teleop input</span>
                   <span className="text-sm font-medium text-slate-900">
-                    {TELEOP_MODE_LABELS[recordingMode]}
+                    {backend === "hardware" && robot?.teleop_type === "pico" ? "PICO VR（采集尚未启用）" : TELEOP_MODE_LABELS[recordingMode]}
                   </span>
                 </div>
                 {backend === "hardware" && (
